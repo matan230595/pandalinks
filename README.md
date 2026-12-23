@@ -9,6 +9,7 @@ Hebrew RTL, mobile-first, black/red neon UI. Runs at `p-links.panda-il.com`.
 - Node.js ≥ 22.13, **zero npm dependencies** (built-in `node:sqlite`, `node:http`)
 - SQLite at `$DATA_DIR/app.db`, local thumbnail cache at `$DATA_DIR/thumbs/`
 - Vanilla JS frontend in `public/` (PWA + Android share target)
+- Actors + production company fields with filters; Telegram bot for saving links from any app
 - Login: password, passkeys (Face ID etc.), or a 3×3 pattern; brute-force lockout (8 tries / 15 min)
 
 ## Layout
@@ -19,10 +20,11 @@ Hebrew RTL, mobile-first, black/red neon UI. Runs at `p-links.panda-il.com`.
 | `lib/safefetch.js` | SSRF-safe fetcher (blocks private IPs at connect time) |
 | `lib/db.js`, `lib/auth.js` | SQLite schema, scrypt passwords |
 | `lib/webauthn.js` | Passkeys (Face ID / Touch ID / fingerprint / Windows Hello), dependency-free |
+| `lib/telegram.js` | Telegram bot: long polling (no open port), one-time pairing code, saves links + #tags |
 | `lib/ytdlp.js` | Optional engine: uses yt-dlp at `/opt/pandalinks/bin/yt-dlp` if present |
 | `set-password.js` | Set/reset the login password from the server shell |
 | `diag.js` | `node diag.js <url>` — shows what the server gets for a link |
-| `test/` | `npm test` — 43 tests (API, security, passkeys, pattern, X + Instagram parsing) |
+| `test/` | `npm test` — 49 tests (API, security, passkeys, pattern, Telegram bot, X + Instagram parsing) |
 
 ## Server (HestiaCP VPS)
 - App: `/opt/pandalinks/app` · Data: `/opt/pandalinks/data` · Backups: `/opt/pandalinks/backups` (nightly 03:30, 14 days)

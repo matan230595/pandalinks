@@ -187,6 +187,8 @@ dialog[open]{animation:rise .22s ease}
 
 /* ---------- mobile ---------- */
 @media (max-width:640px){
+  .filter-row select{flex:1 1 calc(50% - 8px);min-width:0;padding:9px 10px;font-size:14px}
+  .filter-row .toggle{flex:1 1 calc(50% - 8px);padding:8px}
   .app{padding:0 12px 50px}
   .brand.small span:last-child{display:none}
   .add-row{flex-direction:column}
@@ -205,3 +207,18 @@ dialog[open]{animation:rise .22s ease}
 }
 @media (max-width:380px){ .grid{grid-template-columns:1fr} }
 @media (prefers-reduced-motion:reduce){ *{animation:none!important;transition:none!important} }
+
+/* ---------- actors / studio ---------- */
+.people{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 2px}
+.pchip{border:1px solid var(--line2);background:var(--bg2);color:var(--ink);border-radius:999px;padding:4px 11px;font-size:13px;cursor:pointer}
+.pchip:hover{border-color:var(--red)}
+.pchip.studio{border-color:rgba(255,31,75,.45);color:#ffb3c1}
+.card .who{color:var(--ink2)}
+
+/* ---------- telegram ---------- */
+.tg{display:grid;gap:10px;font-size:14px;color:var(--ink2)}
+.tg ol{margin:0;padding-inline-start:20px;display:grid;gap:4px}
+.tg code{direction:ltr;unicode-bidi:embed;background:var(--bg2);border:1px solid var(--line2);padding:2px 7px;border-radius:6px;color:var(--ink)}
+.tg .status{display:flex;gap:8px;align-items:center;color:var(--ink)}
+.tg .ok{color:var(--ok)} .tg .err{color:#ff8da3;font-size:13px}
+.tg .bigcode{font-size:24px;letter-spacing:.25em;font-weight:800;color:var(--ink);direction:ltr;text-align:center;background:var(--bg2);border:1px dashed var(--red);border-radius:12px;padding:10px}

@@ -18,8 +18,8 @@
   const src = s => SOURCES[s] || SOURCES.web;
 
   const state = {
-    links: [], meta: { categories: [], sources: [], total: 0 },
-    f: { q: '', source: '', category: '', fav: false, unwatched: false, sort: store.get('sort', 'new') },
+    links: [], meta: { categories: [], sources: [], actors: [], studios: [], total: 0 },
+    f: { q: '', source: '', category: '', actor: '', studio: '', fav: false, unwatched: false, sort: store.get('sort', 'new') },
     view: store.get('view', 'grid'), current: null, preview: null, setup: false, methods: { pattern: false, passkey: false },
   };
 
@@ -325,6 +325,14 @@
     cat.replaceChildren(h('option', { value: '' }, 'כל הקטגוריות'),
       ...state.meta.categories.map(c => h('option', { value: c.category, selected: c.category === state.f.category }, `${c.category} (${c.n})`)));
     $('#catList').replaceChildren(...state.meta.categories.map(c => h('option', { value: c.category })));
+    const actors = state.meta.actors || [], studios = state.meta.studios || [];
+    $('#actorFilter').hidden = !actors.length; $('#studioFilter').hidden = !studios.length;
+    $('#actorFilter').replaceChildren(h('option', { value: '' }, 'כל השחקנים'),
+      ...actors.map(a => h('option', { value: a.actor, selected: a.actor === state.f.actor }, `${a.actor} (${a.n})`)));
+    $('#studioFilter').replaceChildren(h('option', { value: '' }, 'כל חברות ההפקה'),
+      ...studios.map(a => h('option', { value: a.studio, selected: a.studio === state.f.studio }, `${a.studio} (${a.n})`)));
+    $('#actorList').replaceChildren(...actors.map(a => h('option', { value: a.actor })));
+    $('#studioList').replaceChildren(...studios.map(a => h('option', { value: a.studio })));
     $('#sort').value = state.f.sort;
     $('#count').textContent = state.meta.total ? `${state.meta.total} קישורים` : '';
   }
@@ -335,8 +343,9 @@
     const f = state.f; const q = f.q.trim().toLowerCase();
     let arr = state.links.filter(l =>
       (!f.source || l.source === f.source) && (!f.category || l.category === f.category) &&
+      (!f.actor || (l.actors || []).includes(f.actor)) && (!f.studio || l.studio === f.studio) &&
       (!f.fav || l.favorite) && (!f.unwatched || !l.watched) &&
-      (!q || [l.title, l.description, l.author, l.category, l.notes, l.url, l.siteName, ...(l.tags || [])].some(s => s && s.toLowerCase().includes(q))));
+      (!q || [l.title, l.description, l.author, l.category, l.notes, l.url, l.siteName, l.studio, ...(l.tags || []), ...(l.actors || [])].some(s => s && s.toLowerCase().includes(q))));
     if (f.sort === 'old') arr = arr.slice().sort((a, b) => a.createdAt - b.createdAt);
     else if (f.sort === 'title') arr = arr.slice().sort((a, b) => (a.title || '').localeCompare(b.title || '', 'he'));
     else arr = arr.slice().sort((a, b) => b.createdAt - a.createdAt);
@@ -374,7 +383,8 @@
         h('h3', { text: l.title || l.url }),
         h('span', { class: 'sub' },
           l.category ? h('span', { class: 'cat', text: l.category }) : null,
-          l.author ? h('span', { text: l.author }) : h('span', { text: l.siteName || '' }),
+          l.actors?.length || l.studio ? h('span', { class: 'who', text: [l.actors?.slice(0, 2).join(', '), l.studio].filter(Boolean).join(' · ') })
+            : l.author ? h('span', { text: l.author }) : h('span', { text: l.siteName || '' }),
           h('span', { text: '· ' + fmtDate(l.createdAt) })),
         l.tags?.length ? h('span', { class: 'tags' }, ...l.tags.slice(0, 4).map(t => h('span', { class: 'tag', text: '#' + t }))) : null,
       ));
@@ -398,6 +408,8 @@
   let qT;
   $('#search').addEventListener('input', e => { clearTimeout(qT); qT = setTimeout(() => setF('q', e.target.value), 120); });
   $('#catFilter').addEventListener('change', e => setF('category', e.target.value));
+  $('#actorFilter').addEventListener('change', e => setF('actor', e.target.value));
+  $('#studioFilter').addEventListener('change', e => setF('studio', e.target.value));
   $('#sort').addEventListener('change', e => setF('sort', e.target.value));
   for (const [id, key] of [['#fFav', 'fav'], ['#fUnwatched', 'unwatched']]) {
     $(id).addEventListener('click', e => { const v = !state.f[key]; e.currentTarget.setAttribute('aria-pressed', String(v)); setF(key, v); });
@@ -444,6 +456,8 @@
       ...notes,
       h('label', {}, 'כותרת', h('input', { name: 'title', value: p.title || '', maxlength: 300 })),
       h('label', {}, 'קטגוריה', h('input', { name: 'category', list: 'catList', maxlength: 60, placeholder: 'למשל: מוזיקה', value: store.get('lastCat', '') })),
+      h('label', {}, 'שחקנים', h('input', { name: 'actors', list: 'actorList', placeholder: 'מופרדים בפסיק' })),
+      h('label', {}, 'חברת הפקה', h('input', { name: 'studio', list: 'studioList', maxlength: 80 })),
       h('label', {}, 'תגיות', h('input', { name: 'tags', placeholder: 'מופרדות בפסיק' })),
       h('label', {}, 'הערות', h('textarea', { name: 'notes', rows: 2 })),
       h('div', { class: 'edit-actions' },
@@ -453,7 +467,7 @@
       e.preventDefault();
       const fd = new FormData(form); const btn = form.querySelector('[type=submit]'); btn.disabled = true;
       try {
-        const body = { url: p.url, title: fd.get('title'), category: fd.get('category'), tags: fd.get('tags'), notes: fd.get('notes') };
+        const body = { url: p.url, title: fd.get('title'), category: fd.get('category'), actors: fd.get('actors'), studio: fd.get('studio'), tags: fd.get('tags'), notes: fd.get('notes') };
         await api('/api/links', { method: 'POST', body });
         store.set('lastCat', String(fd.get('category') || ''));
         toast('נשמר ✓');
@@ -530,6 +544,12 @@
     $('#dWatched').classList.toggle('on', l.watched); $('#dWatched').textContent = l.watched ? '✓ נצפה' : '◌ סמן כנצפה';
     const f = $('#editForm');
     const el = f.elements; el.title.value = l.title || ''; el.category.value = l.category || ''; el.tags.value = (l.tags || []).join(', '); el.notes.value = l.notes || '';
+    el.actors.value = (l.actors || []).join(', '); el.studio.value = l.studio || '';
+    const goFilter = (k, v) => { $('#detail').close(); setF(k, v); window.scrollTo({ top: 0, behavior: 'smooth' }); };
+    $('#detailPeople').replaceChildren(...[
+      ...(l.actors || []).map(a => h('button', { type: 'button', class: 'pchip', onclick: () => goFilter('actor', a), title: 'כל הסרטונים של ' + a }, '🎭 ' + a)),
+      l.studio ? h('button', { type: 'button', class: 'pchip studio', onclick: () => goFilter('studio', l.studio), title: 'כל הסרטונים של ' + l.studio }, '🎬 ' + l.studio) : null,
+    ].filter(Boolean));
   }
 
   $('#detail').addEventListener('close', () => { $('#player').replaceChildren(); state.current = null; });
@@ -548,7 +568,7 @@
   $('#dWatched').addEventListener('click', () => patch({ watched: !state.current.watched }));
   $('#editForm').addEventListener('submit', e => {
     e.preventDefault(); const el = e.currentTarget.elements;
-    patch({ title: el.title.value, category: el.category.value, tags: el.tags.value, notes: el.notes.value }, 'נשמר ✓');
+    patch({ title: el.title.value, category: el.category.value, actors: el.actors.value, studio: el.studio.value, tags: el.tags.value, notes: el.notes.value }, 'נשמר ✓');
   });
   $('#dRefresh').addEventListener('click', async e => {
     const btn = e.currentTarget; const l = state.current; btn.disabled = true; btn.textContent = 'מרענן…';
@@ -586,6 +606,55 @@
     } catch (e) { toast(e.message, true); }
   }
   $('#btnSettings').addEventListener('click', renderQuickSettings);
+
+  // ---------- Telegram bot settings ----------
+  async function renderTelegram() {
+    const box = $('#tgBox');
+    let info;
+    try { info = await api('/api/telegram'); } catch (e) { box.replaceChildren(h('p', { class: 'err', text: e.message })); return; }
+    const err = info.lastError ? h('p', { class: 'err', text: 'שגיאה אחרונה: ' + info.lastError }) : null;
+    if (!info.configured) {
+      const inp = h('input', { type: 'password', placeholder: '1234567890:AAE...', autocomplete: 'off', dir: 'ltr', 'aria-label': 'טוקן הבוט' });
+      const btn = h('button', { class: 'btn primary', type: 'button' }, 'חבר בוט');
+      btn.addEventListener('click', async () => {
+        btn.disabled = true; btn.textContent = 'בודק…';
+        try { await api('/api/telegram', { method: 'POST', body: { token: inp.value } }); inp.value = ''; toast('הבוט מחובר ✓'); renderTelegram(); }
+        catch (e) { toast(e.message, true); btn.disabled = false; btn.textContent = 'חבר בוט'; }
+      });
+      box.replaceChildren(
+        h('ol', {},
+          h('li', {}, 'בטלגרם פתח את ', h('a', { href: 'https://t.me/BotFather', target: '_blank', rel: 'noopener noreferrer' }, '@BotFather'), ' ושלח ', h('code', { text: '/newbot' })),
+          h('li', { text: 'בחר שם לבוט ושם משתמש שמסתיים ב-bot' }),
+          h('li', { text: 'העתק את הטוקן שהוא שולח לך והדבק כאן:' })),
+        inp, btn, err || '');
+      return;
+    }
+    const tg = `https://t.me/${info.username}`;
+    if (!info.linked) {
+      box.replaceChildren(
+        h('p', { class: 'status' }, '🤖 הבוט ', h('b', { text: '@' + info.username }), ' מוכן. נשאר לחבר אותו אליך:'),
+        h('a', { class: 'btn primary', href: `${tg}?start=${info.code}`, target: '_blank', rel: 'noopener noreferrer' }, 'פתח בטלגרם ולחץ Start'),
+        h('p', { text: 'או שלח לבוט את ההודעה:' }), h('div', { class: 'bigcode', text: `/start ${info.code}` }),
+        h('div', { class: 'row-btns' },
+          h('button', { class: 'btn', type: 'button', onclick: renderTelegram }, '⟳ בדוק שוב'),
+          h('button', { class: 'btn danger', type: 'button', onclick: removeBot }, 'הסר בוט')),
+        err || '');
+      return;
+    }
+    box.replaceChildren(
+      h('p', { class: 'status' }, h('span', { class: 'ok', text: '✅ מחובר' }), ' ל-', h('b', { text: '@' + info.username })),
+      h('p', { text: 'שלח לבוט קישור (או שתף אליו מכל אפליקציה) והוא יישמר כאן. אפשר להוסיף #תגיות בהודעה.' }),
+      h('div', { class: 'row-btns' },
+        h('a', { class: 'btn', href: tg, target: '_blank', rel: 'noopener noreferrer' }, 'פתח את הבוט'),
+        h('button', { class: 'btn', type: 'button', onclick: async () => { if (!confirm('לנתק את הצ׳אט הנוכחי ולקבל קוד חיבור חדש?')) return; await api('/api/telegram/code', { method: 'POST', body: {} }); renderTelegram(); } }, 'חבר צ׳אט אחר'),
+        h('button', { class: 'btn danger', type: 'button', onclick: removeBot }, 'הסר בוט')),
+      err || '');
+  }
+  async function removeBot() {
+    if (!confirm('להסיר את הבוט מהאפליקציה? (הבוט עצמו נשאר בטלגרם)')) return;
+    await api('/api/telegram', { method: 'DELETE' }); toast('הבוט הוסר'); renderTelegram();
+  }
+  $('#btnSettings').addEventListener('click', renderTelegram);
   $('#btnAddFace').addEventListener('click', async e => {
     const b = e.currentTarget; b.disabled = true;
     try { await faceRegister(); toast(`${faceLabel()} הופעל ✓`); renderQuickSettings(); }

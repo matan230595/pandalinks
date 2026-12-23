@@ -66,6 +66,8 @@
     <div class="chips" id="sourceChips" role="tablist"></div>
     <div class="filter-row">
       <select id="catFilter" aria-label="קטגוריה"><option value="">כל הקטגוריות</option></select>
+      <select id="actorFilter" aria-label="שחקן" hidden><option value="">כל השחקנים</option></select>
+      <select id="studioFilter" aria-label="חברת הפקה" hidden><option value="">כל חברות ההפקה</option></select>
       <select id="sort" aria-label="מיון">
         <option value="new">החדשים קודם</option>
         <option value="old">הישנים קודם</option>
@@ -88,6 +90,7 @@
     <div class="detail-body">
       <div class="detail-meta" id="detailMeta"></div>
       <h2 id="detailTitle"></h2>
+      <div class="people" id="detailPeople"></div>
       <p class="detail-desc" id="detailDesc"></p>
       <div class="detail-actions">
         <a class="btn primary" id="openSrc" target="_blank" rel="noopener noreferrer">פתח במקור ↗</a>
@@ -98,6 +101,8 @@
       <form id="editForm" class="edit">
         <label>כותרת<input name="title" maxlength="300"></label>
         <label>קטגוריה<input name="category" list="catList" maxlength="60" placeholder="למשל: מוזיקה"></label>
+        <label>שחקנים<input name="actors" list="actorList" placeholder="מופרדים בפסיק"></label>
+        <label>חברת הפקה<input name="studio" list="studioList" maxlength="80"></label>
         <label>תגיות<input name="tags" placeholder="מופרדות בפסיק"></label>
         <label>הערות<textarea name="notes" rows="3"></textarea></label>
         <div class="edit-actions">
@@ -129,6 +134,8 @@
       <button class="btn" id="btnSetPattern" type="button">הגדר תבנית</button>
       <button class="btn danger" id="btnDelPattern" type="button" hidden>הסר תבנית</button>
     </div>
+    <h3>בוט טלגרם</h3>
+    <div id="tgBox" class="tg"></div>
     <h3>גיבוי ושחזור</h3>
     <div class="row-btns">
       <a class="btn" href="/api/export" download>ייצוא ל-JSON</a>
@@ -160,6 +167,8 @@
 </dialog>
 
 <datalist id="catList"></datalist>
+<datalist id="actorList"></datalist>
+<datalist id="studioList"></datalist>
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 </body>
 </html>

@@ -7,11 +7,13 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { open, COLS, rowFromMeta, toApi, cleanTags } = require('./lib/db');
+const { open, COLS, rowFromMeta, toApi, cleanTags, cleanList } = require('./lib/db');
 const { unfurl, cleanUrl } = require('./lib/unfurl');
 const { safeFetch } = require('./lib/safefetch');
 const { hashPassword, checkPassword } = require('./lib/auth');
 const wa = require('./lib/webauthn');
+const { createBot } = require('./lib/telegram');
+process.umask(0o077); // new data files (db, thumbnails) readable only by the app user
 
 const PORT = Number(process.env.PORT || 3201);
 const HOST = process.env.HOST || '127.0.0.1';
@@ -26,6 +28,7 @@ const VERSION = require('./package.json').version;
 const now = () => Date.now();
 const sha = s => crypto.createHash('sha256').update(s).digest('hex');
 const getSetting = k => db.prepare('SELECT value FROM settings WHERE key=?').get(k)?.value ?? null;
+const delSetting = k => db.prepare('DELETE FROM settings WHERE key=?').run(k);
 const setSetting = (k, v) => db.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(k, v);
 
 function clientIp(req) {
@@ -166,6 +169,26 @@ async function cacheThumb(id) {
 }
 
 // ---------- links ----------
+// shared by the web app and the Telegram bot
+async function saveLink(body) {
+  const meta = await getMeta(body.url);
+  const dup = db.prepare('SELECT * FROM links WHERE canonical=?').get(meta.canonical);
+  if (dup) return { duplicate: dup, meta };
+  const userTitle = typeof body.title === 'string' ? body.title.trim().slice(0, 300) : '';
+  const row = rowFromMeta(meta, {
+    title: userTitle || meta.title,
+    title_custom: userTitle && userTitle !== meta.title ? 1 : 0,
+    category: String(body.category || '').trim().slice(0, 60),
+    tags: cleanTags(body.tags),
+    actors: cleanList(body.actors),
+    studio: String(body.studio || '').trim().replace(/\s+/g, ' ').slice(0, 80),
+    notes: String(body.notes || '').slice(0, 5000),
+  });
+  const id = insertLink(row);
+  cacheThumb(id); // background
+  return { row: db.prepare('SELECT * FROM links WHERE id=?').get(id), meta };
+}
+
 function insertLink(row) {
   const cols = COLS.filter(c => row[c] !== undefined);
   const t = now();
@@ -178,11 +201,13 @@ function listLinks(q) {
   const where = []; const args = [];
   if (q.q) {
     const like = `%${String(q.q).trim()}%`;
-    where.push('(title LIKE ? OR description LIKE ? OR author LIKE ? OR tags LIKE ? OR notes LIKE ? OR category LIKE ? OR url LIKE ?)');
-    args.push(like, like, like, like, like, like, like);
+    where.push('(title LIKE ? OR description LIKE ? OR author LIKE ? OR tags LIKE ? OR notes LIKE ? OR category LIKE ? OR url LIKE ? OR actors LIKE ? OR studio LIKE ?)');
+    args.push(like, like, like, like, like, like, like, like, like);
   }
   if (q.source) { where.push('source = ?'); args.push(q.source); }
   if (q.category) { where.push('category = ?'); args.push(q.category); }
+  if (q.studio) { where.push('studio = ?'); args.push(q.studio); }
+  if (q.actor) { where.push("(',' || actors || ',') LIKE ?"); args.push(`%,${q.actor},%`); }
   if (q.fav === '1') where.push('favorite = 1');
   if (q.unwatched === '1') where.push('watched = 0');
   const order = { old: 'created_at ASC', title: 'title COLLATE NOCASE ASC' }[q.sort] || 'created_at DESC';
@@ -190,18 +215,24 @@ function listLinks(q) {
   return db.prepare(sql).all(...args).map(toApi);
 }
 
+function countList(col, limit) {
+  const m = new Map();
+  for (const r of db.prepare(`SELECT ${col} AS v FROM links WHERE ${col} <> ''`).all()) for (const t of r.v.split(',')) if (t) m.set(t, (m.get(t) || 0) + 1);
+  return [...m].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'he')).slice(0, limit);
+}
 function metaCounts() {
   return {
     total: db.prepare('SELECT COUNT(*) n FROM links').get().n,
     sources: db.prepare('SELECT source, COUNT(*) n FROM links GROUP BY source ORDER BY n DESC').all(),
     categories: db.prepare("SELECT category, COUNT(*) n FROM links WHERE category <> '' GROUP BY category ORDER BY category COLLATE NOCASE").all(),
-    tags: (() => {
-      const m = new Map();
-      for (const { tags } of db.prepare("SELECT tags FROM links WHERE tags <> ''").all()) for (const t of tags.split(',')) m.set(t, (m.get(t) || 0) + 1);
-      return [...m].sort((a, b) => b[1] - a[1]).slice(0, 100).map(([tag, n]) => ({ tag, n }));
-    })(),
+    tags: countList('tags', 100).map(([tag, n]) => ({ tag, n })),
+    actors: countList('actors', 300).map(([actor, n]) => ({ actor, n })),
+    studios: db.prepare("SELECT studio, COUNT(*) n FROM links WHERE studio <> '' GROUP BY studio ORDER BY studio COLLATE NOCASE").all(),
   };
 }
+
+// ---------- Telegram bot ----------
+const bot = createBot({ getSetting, setSetting, delSetting, saveLink, appUrl: () => getSetting('public_url') || 'https://p-links.panda-il.com' });
 
 // ---------- static ----------
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
@@ -248,6 +279,9 @@ async function handle(req, res) {
 
   // ---- public auth endpoints ----
   if (p === '/api/state' && method === 'GET') {
+    if (req.headers['x-forwarded-proto'] === 'https' && req.headers.host) {
+      const pub = `https://${req.headers.host}`; if (getSetting('public_url') !== pub) setSetting('public_url', pub);
+    }
     return send(res, 200, { setup: !hasPassword, authed: !!sessionOf(req), version: VERSION,
       pattern: !!getSetting('pattern_hash'), passkey: !!db.prepare('SELECT 1 FROM passkeys LIMIT 1').get() });
   }
@@ -361,6 +395,14 @@ async function handle(req, res) {
     return send(res, 200, { ok: true });
   }
 
+  if (p === '/api/telegram' && method === 'GET') return send(res, 200, bot.info());
+  if (p === '/api/telegram' && method === 'POST') {
+    const { token } = await readJson(req);
+    return send(res, 200, await bot.configure(token));
+  }
+  if (p === '/api/telegram/code' && method === 'POST') { bot.newCode(); delSetting('tg_chat_id'); return send(res, 200, bot.info()); }
+  if (p === '/api/telegram' && method === 'DELETE') { bot.remove(); return send(res, 200, bot.info()); }
+
   if (p === '/api/meta' && method === 'GET') return send(res, 200, metaCounts());
   if (p === '/api/links' && method === 'GET') return send(res, 200, { links: listLinks(Object.fromEntries(url.searchParams)) });
 
@@ -372,21 +414,9 @@ async function handle(req, res) {
   }
 
   if (p === '/api/links' && method === 'POST') {
-    const body = await readJson(req);
-    const meta = await getMeta(body.url);
-    const dup = db.prepare('SELECT * FROM links WHERE canonical=?').get(meta.canonical);
-    if (dup) return send(res, 409, { error: 'הקישור כבר שמור', link: toApi(dup) });
-    const userTitle = typeof body.title === 'string' ? body.title.trim().slice(0, 300) : '';
-    const row = rowFromMeta(meta, {
-      title: userTitle || meta.title,
-      title_custom: userTitle && userTitle !== meta.title ? 1 : 0,
-      category: String(body.category || '').trim().slice(0, 60),
-      tags: cleanTags(body.tags),
-      notes: String(body.notes || '').slice(0, 5000),
-    });
-    const id = insertLink(row);
-    cacheThumb(id); // background
-    return send(res, 201, { link: toApi(db.prepare('SELECT * FROM links WHERE id=?').get(id)) });
+    const r = await saveLink(await readJson(req));
+    if (r.duplicate) return send(res, 409, { error: 'הקישור כבר שמור', link: toApi(r.duplicate) });
+    return send(res, 201, { link: toApi(r.row) });
   }
 
   let m;
@@ -406,6 +436,8 @@ async function handle(req, res) {
       if (typeof b.title === 'string' && b.title.trim() !== row.title) { set.title = b.title.trim().slice(0, 300) || row.title; set.title_custom = 1; }
       if (typeof b.category === 'string') set.category = b.category.trim().slice(0, 60);
       if (b.tags !== undefined) set.tags = cleanTags(b.tags);
+      if (b.actors !== undefined) set.actors = cleanList(b.actors);
+      if (typeof b.studio === 'string') set.studio = b.studio.trim().replace(/\s+/g, ' ').slice(0, 80);
       if (typeof b.notes === 'string') set.notes = b.notes.slice(0, 5000);
       if (typeof b.favorite === 'boolean') set.favorite = b.favorite ? 1 : 0;
       if (typeof b.watched === 'boolean') set.watched = b.watched ? 1 : 0;
@@ -453,7 +485,7 @@ async function handle(req, res) {
         site_name: l.siteName || u.hostname, thumb_remote: typeof l.thumbnail === 'string' && l.thumbnail.startsWith('https://') ? l.thumbnail : null,
         embed_type: l.embed?.type || 'none', embed_src: typeof l.embed?.src === 'string' && l.embed.src.startsWith('https://') ? l.embed.src : null,
         embed_ratio: l.embed?.ratio || null, embed_sandbox: l.embed?.sandbox ? 1 : 0,
-        category: String(l.category || '').slice(0, 60), tags: cleanTags(l.tags), notes: String(l.notes || '').slice(0, 5000),
+        category: String(l.category || '').slice(0, 60), tags: cleanTags(l.tags), actors: cleanList(l.actors), studio: String(l.studio || '').slice(0, 80), notes: String(l.notes || '').slice(0, 5000),
         favorite: l.favorite ? 1 : 0, watched: l.watched ? 1 : 0, fetch_status: 'imported',
         created_at: Number(l.createdAt) || now(),
       });
@@ -473,5 +505,6 @@ const server = http.createServer((req, res) => {
   });
 });
 server.requestTimeout = 60000;
-server.listen(PORT, HOST, () => console.log(`PandaVideosLinks ${VERSION} on http://${HOST}:${PORT} (data: ${DATA_DIR})`));
+server.listen(PORT, HOST, () => { console.log(`PandaVideosLinks ${VERSION} on http://${HOST}:${PORT} (data: ${DATA_DIR})`); bot.start(); });
+for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => { bot.stop(); server.close(() => process.exit(0)); setTimeout(() => process.exit(0), 3000).unref(); });
 module.exports = server;
