@@ -299,8 +299,10 @@ async function handle(req, res) {
     const meta = await getMeta(body.url);
     const dup = db.prepare('SELECT * FROM links WHERE canonical=?').get(meta.canonical);
     if (dup) return send(res, 409, { error: 'הקישור כבר שמור', link: toApi(dup) });
+    const userTitle = typeof body.title === 'string' ? body.title.trim().slice(0, 300) : '';
     const row = rowFromMeta(meta, {
-      title: typeof body.title === 'string' && body.title.trim() ? body.title.trim().slice(0, 300) : meta.title,
+      title: userTitle || meta.title,
+      title_custom: userTitle && userTitle !== meta.title ? 1 : 0,
       category: String(body.category || '').trim().slice(0, 60),
       tags: cleanTags(body.tags),
       notes: String(body.notes || '').slice(0, 5000),
@@ -324,7 +326,7 @@ async function handle(req, res) {
     if (method === 'PATCH') {
       const b = await readJson(req);
       const set = {};
-      if (typeof b.title === 'string') set.title = b.title.trim().slice(0, 300) || row.title;
+      if (typeof b.title === 'string' && b.title.trim() !== row.title) { set.title = b.title.trim().slice(0, 300) || row.title; set.title_custom = 1; }
       if (typeof b.category === 'string') set.category = b.category.trim().slice(0, 60);
       if (b.tags !== undefined) set.tags = cleanTags(b.tags);
       if (typeof b.notes === 'string') set.notes = b.notes.slice(0, 5000);
@@ -341,9 +343,9 @@ async function handle(req, res) {
     if (!row) return fail(res, 404, 'לא נמצא');
     const meta = await getMeta(row.url, true);
     const r = rowFromMeta(meta);
-    db.prepare(`UPDATE links SET description=?, author=?, site_name=?, thumb_remote=?, favicon=?, embed_type=?, embed_src=?, embed_ratio=?, embed_sandbox=?, duration=?, fetch_status=?, updated_at=? WHERE id=?`)
-      .run(r.description, r.author, r.site_name, r.thumb_remote, r.favicon, r.embed_type, r.embed_src, r.embed_ratio, r.embed_sandbox, r.duration, r.fetch_status, now(), id);
-    if (!row.title || row.title === row.site_name) db.prepare('UPDATE links SET title=? WHERE id=?').run(r.title, id);
+    db.prepare(`UPDATE links SET description=?, author=?, site_name=?, thumb_remote=?, favicon=?, embed_type=?, embed_src=?, embed_ratio=?, embed_sandbox=?, embed_fallback=?, duration=?, fetch_status=?, updated_at=? WHERE id=?`)
+      .run(r.description, r.author, r.site_name, r.thumb_remote, r.favicon, r.embed_type, r.embed_src, r.embed_ratio, r.embed_sandbox, r.embed_fallback, r.duration, r.fetch_status, now(), id);
+    if (!row.title_custom) db.prepare('UPDATE links SET title=? WHERE id=?').run(r.title, id);
     await cacheThumb(id);
     return send(res, 200, { link: toApi(db.prepare('SELECT * FROM links WHERE id=?').get(id)) });
   }

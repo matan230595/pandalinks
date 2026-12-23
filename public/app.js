@@ -376,9 +376,18 @@
       let cls = 'r169'; const style = {};
       if (e.ratio && /^\d+\/\d+$/.test(e.ratio)) { const [a, b] = e.ratio.split('/').map(Number); if (b > a) cls = 'r916'; else style.aspectRatio = `${a}/${b}`; }
       const v = h('video', { src: e.src, controls: true, playsinline: true, autoplay: true, class: cls, style, preload: 'metadata', poster: l.thumbnail || null });
-      v.addEventListener('error', () => { // video file unavailable -> fall back to the platform's own player
-        const m = l.source === 'x' && String(l.url).match(/status(?:es)?\/(\d+)/);
-        if (m) v.replaceWith(buildPlayer({ ...l, embed: { type: 'iframe', src: `https://platform.twitter.com/embed/Tweet.html?id=${m[1]}&theme=dark&dnt=true&lang=he`, ratio: 'tall' } }));
+      v.addEventListener('error', async () => { // file link expired/blocked: get a fresh one once, else the platform's own player
+        const cur = state.links.find(x => x.id === l.id);
+        if (cur && !cur._retried) {
+          cur._retried = true;
+          try {
+            const { link } = await api(`/api/links/${l.id}/refresh`, { method: 'POST', body: {} });
+            Object.assign(cur, link);
+            if (link.embed?.type === 'video' && link.embed.src !== e.src) { v.replaceWith(buildPlayer(cur)); return; }
+          } catch { /* fall through */ }
+        }
+        const fb = e.fallback || (l.source === 'x' && (String(l.url).match(/status(?:es)?\/(\d+)/) || [])[1] && `https://platform.twitter.com/embed/Tweet.html?id=${String(l.url).match(/status(?:es)?\/(\d+)/)[1]}&theme=dark&dnt=true&lang=he`);
+        if (fb) v.replaceWith(buildPlayer({ ...l, embed: { type: 'iframe', src: fb, ratio: 'tall' } }));
       }, { once: true });
       return v;
     }

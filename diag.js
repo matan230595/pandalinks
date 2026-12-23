@@ -1,7 +1,7 @@
 'use strict';
 // Diagnostics: node diag.js <url>  -> shows what the server gets from each source
 process.removeAllListeners('warning');
-const { unfurl, cleanUrl, detect, X_SOURCES } = require('./lib/unfurl');
+const { unfurl, cleanUrl, detect, X_SOURCES, IG_SOURCES } = require('./lib/unfurl');
 const { safeFetch } = require('./lib/safefetch');
 (async () => {
   const raw = process.argv.slice(2).join(' ');
@@ -17,6 +17,16 @@ const { safeFetch } = require('./lib/safefetch');
       try {
         const x = await fn(d.id, d.user);
         console.log(`  [OK]   ${name.padEnd(11)} ${Date.now() - t}ms  text:${x.text ? 'yes' : 'no'}  thumb:${x.thumbnail ? 'yes' : 'no'}  video-file:${x.mp4 ? 'yes' : 'no'}`);
+      } catch (e) { console.log(`  [FAIL] ${name.padEnd(11)} ${Date.now() - t}ms  ${e.code || ''} ${e.message}`); }
+    }
+  }
+  if (d.source === 'instagram') {
+    const path = d.kind === 'p' ? 'p' : 'reel';
+    for (const [name, fn] of Object.entries(IG_SOURCES)) {
+      const t = Date.now();
+      try {
+        const x = await fn(path, d.id);
+        console.log(`  [OK]   ${name.padEnd(11)} ${Date.now() - t}ms  caption:${x.caption ? 'yes' : 'no'}  author:${x.handle || x.name || 'no'}  thumb:${x.thumbnail ? 'yes' : 'no'}  video-file:${x.mp4 ? 'yes' : 'no'}`);
       } catch (e) { console.log(`  [FAIL] ${name.padEnd(11)} ${Date.now() - t}ms  ${e.code || ''} ${e.message}`); }
     }
   }

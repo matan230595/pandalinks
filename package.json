@@ -1,6 +1,6 @@
 {
   "name": "pandavideoslinks",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "private": true,
   "description": "PandaVideosLinks - personal video link manager",
   "main": "server.js",

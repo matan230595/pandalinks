@@ -172,6 +172,15 @@ test('patch, list filters, meta counts', async () => {
   assert.deepEqual(r.data.categories, [{ category: 'בדיקות', n: 1 }]);
 });
 
+test('a title edited by hand survives "refresh details"', async () => {
+  const add = await call('/api/links', { method: 'POST', body: { url: `http://127.0.0.1:${mockPort}/withvideo` } });
+  const id = add.data.link.id;
+  await call(`/api/links/${id}`, { method: 'PATCH', body: { title: 'השם שלי' } });
+  const r = await call(`/api/links/${id}/refresh`, { method: 'POST', body: {} });
+  assert.equal(r.data.link.title, 'השם שלי');
+  await call(`/api/links/${id}`, { method: 'DELETE' });
+});
+
 test('export then import skips duplicates and adds new', async () => {
   const ex = await call('/api/export');
   assert.equal(ex.status, 200);
