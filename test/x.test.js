@@ -62,6 +62,15 @@ test('sensitive post: empty text uses raw_text without trailing t.co link', asyn
   assert.equal(m.title, 'שם הסרטון'); assert.equal(m.embed.type, 'video'); assert.equal(m.thumbnail, 'https://pbs.twimg.com/s.jpg');
 });
 
+test('post with only a t.co link gets a clean title, not the link', async () => {
+  reset();
+  responses['api.fxtwitter.com/M3NRUS/status/'] = { tweet: { text: '', raw_text: { text: 'https://t.co/meGR82Whk6' }, author: { name: '♱', screen_name: 'M3NRUS' },
+    media: { videos: [{ url: 'https://video.twimg.com/v.mp4', thumbnail_url: 'https://pbs.twimg.com/v.jpg', width: 720, height: 1280 }] } } };
+  responses['api.vxtwitter.com'] = { text: 'https://t.co/meGR82Whk6', user_name: '♱', user_screen_name: 'M3NRUS', media_extended: [{ type: 'video', url: 'https://video.twimg.com/v.mp4' }] };
+  const m = await unfurl(URL_);
+  assert.equal(m.title, 'סרטון של @M3NRUS'); assert.equal(m.description, null); assert.equal(m.embed.type, 'video');
+});
+
 test('all sources down: still saves with X player and a clear warning', async () => {
   reset();
   const m = await unfurl(URL_);

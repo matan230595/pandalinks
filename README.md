@@ -17,7 +17,7 @@ Hebrew RTL, mobile-first, black/red neon UI. Runs at `p-links.panda-il.com`.
 | `lib/db.js`, `lib/auth.js` | SQLite schema, scrypt passwords |
 | `set-password.js` | Set/reset the login password from the server shell |
 | `diag.js` | `node diag.js <url>` — shows what the server gets for a link |
-| `test/` | `npm test` — 29 tests (API, security, X parsing) |
+| `test/` | `npm test` — 30 tests (API, security, X parsing) |
 
 ## Server (HestiaCP VPS)
 - App: `/opt/pandalinks/app` · Data: `/opt/pandalinks/data` · Backups: `/opt/pandalinks/backups` (nightly 03:30, 14 days)
