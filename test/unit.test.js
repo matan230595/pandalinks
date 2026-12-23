@@ -34,3 +34,15 @@ test('same video from different link forms maps to one canonical key', () => {
 test('bare domain gets https', () => {
   assert.equal(cleanUrl('example.com/video').toString(), 'https://example.com/video');
 });
+
+test('yt-dlp format picker: progressive https mp4 with audio, up to 1080p', () => {
+  const { pickMp4 } = require('../lib/ytdlp');
+  const f = pickMp4({ formats: [
+    { url: 'https://a/v.m3u8', protocol: 'm3u8_native', ext: 'mp4', vcodec: 'avc1', acodec: 'mp4a', height: 1080 },
+    { url: 'https://a/video-only.mp4', protocol: 'https', ext: 'mp4', vcodec: 'avc1', acodec: 'none', height: 1080 },
+    { url: 'https://a/720.mp4', protocol: 'https', ext: 'mp4', vcodec: 'avc1', acodec: 'mp4a', height: 720 },
+    { url: 'https://a/4k.mp4', protocol: 'https', ext: 'mp4', vcodec: 'avc1', acodec: 'mp4a', height: 2160 },
+  ] });
+  assert.equal(f.url, 'https://a/720.mp4');
+  assert.equal(pickMp4({ formats: [] }), null);
+});

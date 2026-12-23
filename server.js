@@ -11,6 +11,7 @@ const { open, COLS, rowFromMeta, toApi, cleanTags } = require('./lib/db');
 const { unfurl, cleanUrl } = require('./lib/unfurl');
 const { safeFetch } = require('./lib/safefetch');
 const { hashPassword, checkPassword } = require('./lib/auth');
+const wa = require('./lib/webauthn');
 
 const PORT = Number(process.env.PORT || 3201);
 const HOST = process.env.HOST || '127.0.0.1';
@@ -122,6 +123,19 @@ function originOk(req) {
   try { return new URL(o).host === req.headers.host; } catch { return false; }
 }
 
+// WebAuthn needs the exact site origin and host (behind nginx: Host + X-Forwarded-Proto)
+function siteOf(req) {
+  const hostHdr = String(req.headers.host || 'localhost');
+  const proto = req.headers['x-forwarded-proto'] || 'http';
+  return { origin: `${proto}://${hostHdr}`, rpId: hostHdr.replace(/:\d+$/, '') };
+}
+// pattern = list of dot indexes 0..8, each once, at least 4 dots
+function normPattern(p) {
+  if (!Array.isArray(p) || p.length < 4 || p.length > 9) return null;
+  if (!p.every(n => Number.isInteger(n) && n >= 0 && n <= 8) || new Set(p).size !== p.length) return null;
+  return 'pattern:' + p.join('-');
+}
+
 // ---------- preview cache (avoid fetching twice: preview -> save) ----------
 const previewCache = new Map();
 async function getMeta(url, fresh = false) {
@@ -230,10 +244,12 @@ async function handle(req, res) {
   }
 
   const hasPassword = !!getSetting('password_hash');
+  let m0;
 
   // ---- public auth endpoints ----
   if (p === '/api/state' && method === 'GET') {
-    return send(res, 200, { setup: !hasPassword, authed: !!sessionOf(req), version: VERSION });
+    return send(res, 200, { setup: !hasPassword, authed: !!sessionOf(req), version: VERSION,
+      pattern: !!getSetting('pattern_hash'), passkey: !!db.prepare('SELECT 1 FROM passkeys LIMIT 1').get() });
   }
   if (p === '/api/setup' && method === 'POST') {
     if (hasPassword) return fail(res, 409, 'כבר הוגדרה סיסמה');
@@ -246,12 +262,35 @@ async function handle(req, res) {
     const ip = clientIp(req);
     const wait = limited(ip);
     if (wait) return fail(res, 429, `יותר מדי ניסיונות. נסה שוב בעוד ${wait} דקות`);
-    const { password } = await readJson(req);
-    if (!hasPassword || !checkPassword(password, getSetting('password_hash'))) {
+    const { password, pattern } = await readJson(req);
+    const pat = pattern !== undefined ? normPattern(pattern) : null;
+    const good = pattern !== undefined
+      ? !!pat && checkPassword(pat, getSetting('pattern_hash'))
+      : hasPassword && checkPassword(password, getSetting('password_hash'));
+    if (!good) {
       noteFail(ip);
       await new Promise(r => setTimeout(r, 400));
-      return fail(res, 401, 'סיסמה שגויה');
+      return fail(res, 401, pattern !== undefined ? 'תבנית שגויה' : 'סיסמה שגויה');
     }
+    attempts.delete(ip);
+    return newSession(req, res);
+  }
+  if (p === '/api/webauthn/login/options' && method === 'POST') {
+    const ids = db.prepare('SELECT id FROM passkeys').all().map(r => ({ type: 'public-key', id: r.id }));
+    if (!ids.length) return fail(res, 404, 'לא הוגדר Face ID');
+    return send(res, 200, { challenge: wa.newChallenge('auth'), rpId: siteOf(req).rpId, allowCredentials: ids, userVerification: 'required', timeout: 60000 });
+  }
+  if (p === '/api/webauthn/login' && method === 'POST') {
+    const ip = clientIp(req);
+    const wait = limited(ip);
+    if (wait) return fail(res, 429, `יותר מדי ניסיונות. נסה שוב בעוד ${wait} דקות`);
+    const body = await readJson(req);
+    const stored = db.prepare('SELECT * FROM passkeys WHERE id=?').get(String(body.id || ''));
+    try {
+      if (!stored) throw new Error('המכשיר הזה לא רשום — היכנס בסיסמה והפעל Face ID בהגדרות');
+      const { signCount } = wa.verifyAssertion(body, stored, siteOf(req));
+      db.prepare('UPDATE passkeys SET sign_count=?, last_used=? WHERE id=?').run(signCount, now(), stored.id);
+    } catch (e) { noteFail(ip); return fail(res, 401, e.message); }
     attempts.delete(ip);
     return newSession(req, res);
   }
@@ -282,6 +321,44 @@ async function handle(req, res) {
     setSetting('password_hash', hashPassword(next));
     db.prepare('DELETE FROM sessions').run();
     return newSession(req, res);
+  }
+
+  if (p === '/api/pattern' && method === 'POST') {
+    const { current, pattern } = await readJson(req);
+    if (!checkPassword(current, getSetting('password_hash'))) return fail(res, 401, 'הסיסמה הנוכחית שגויה');
+    if (pattern === null) { db.prepare("DELETE FROM settings WHERE key='pattern_hash'").run(); return send(res, 200, { ok: true, pattern: false }); }
+    const pat = normPattern(pattern);
+    if (!pat) return fail(res, 400, 'תבנית צריכה לעבור לפחות 4 נקודות');
+    setSetting('pattern_hash', hashPassword(pat));
+    return send(res, 200, { ok: true, pattern: true });
+  }
+  if (p === '/api/webauthn/register/options' && method === 'POST') {
+    const site = siteOf(req);
+    let uid = getSetting('webauthn_user_id');
+    if (!uid) { uid = wa.b64u.enc(crypto.randomBytes(16)); setSetting('webauthn_user_id', uid); }
+    return send(res, 200, {
+      challenge: wa.newChallenge('reg'), rp: { name: 'PandaLinks', id: site.rpId },
+      user: { id: uid, name: 'pandalinks', displayName: 'PandaLinks' },
+      pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+      authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'preferred' },
+      excludeCredentials: db.prepare('SELECT id FROM passkeys').all().map(r => ({ type: 'public-key', id: r.id })),
+      attestation: 'none', timeout: 60000,
+    });
+  }
+  if (p === '/api/webauthn/register' && method === 'POST') {
+    const body = await readJson(req);
+    let k;
+    try { k = wa.verifyRegistration(body, siteOf(req)); } catch (e) { return fail(res, 400, e.message); }
+    const name = String(body.name || '').trim().slice(0, 60) || 'מכשיר';
+    db.prepare('INSERT OR REPLACE INTO passkeys(id,public_key,alg,sign_count,name,created_at) VALUES(?,?,?,?,?,?)').run(k.id, k.publicKey, k.alg, 0, name, now());
+    return send(res, 200, { ok: true });
+  }
+  if (p === '/api/webauthn/list' && method === 'GET') {
+    return send(res, 200, { passkeys: db.prepare('SELECT id, name, created_at AS createdAt, last_used AS lastUsed FROM passkeys ORDER BY created_at').all() });
+  }
+  if ((m0 = p.match(/^\/api\/webauthn\/([\w-]+)$/)) && method === 'DELETE') {
+    db.prepare('DELETE FROM passkeys WHERE id=?').run(m0[1]);
+    return send(res, 200, { ok: true });
   }
 
   if (p === '/api/meta' && method === 'GET') return send(res, 200, metaCounts());

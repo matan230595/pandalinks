@@ -61,3 +61,28 @@ test('everything blocked: Instagram player + clear warning', async () => {
   assert.equal(m.status, 'partial'); assert.equal(m.embed.type, 'iframe'); assert.equal(m.title, 'ריל באינסטגרם');
   assert.match(m.warning, /page.*embed/);
 });
+
+test('GraphQL answer gives the real video file', async () => {
+  reset();
+  pages['/reel/DSabc123XYZ/'] = { html: ogPage.replace(/<meta property="og:video[^>]*>/g, '') }; // crawler page: no video
+  pages['/graphql/query'] = { html: JSON.stringify({ data: { xdt_shortcode_media: {
+    video_url: 'https://scontent.cdninstagram.com/gql.mp4', display_url: 'https://scontent.cdninstagram.com/gql.jpg',
+    owner: { username: 'canwe.ai', full_name: 'canwe.ai | AI & Tech Explained' }, dimensions: { width: 720, height: 1280 }, video_duration: 42.5,
+    edge_media_to_caption: { edges: [{ node: { text: 'caption from gql' } }] } } } }) };
+  const m = await unfurl(URL_);
+  assert.equal(m.embed.type, 'video'); assert.equal(m.embed.src, 'https://scontent.cdninstagram.com/gql.mp4');
+  assert.equal(m.embed.ratio, '720/1280'); assert.equal(m.duration, 42.5);
+  assert.match(m.title, /^Your AI agent/); // crawler caption kept (first source wins for text)
+});
+
+test('yt-dlp engine is used last when nothing else had the file', async () => {
+  reset();
+  pages['/reel/DSabc123XYZ/'] = { html: ogPage.replace(/<meta property="og:video[^>]*>/g, '') };
+  const yPath = require('node:path').join(__dirname, '..', 'lib', 'ytdlp.js');
+  const real = require.cache[yPath];
+  require.cache[yPath] = { id: yPath, filename: yPath, loaded: true, exports: { ytdlpInfo: async () => ({ mp4: 'https://scontent.cdninstagram.com/y.mp4', thumbnail: null, description: 'd', author: 'A', ratio: '1080/1920', duration: 9 }) } };
+  try {
+    const m = await unfurl(URL_);
+    assert.equal(m.embed.type, 'video'); assert.equal(m.embed.src, 'https://scontent.cdninstagram.com/y.mp4');
+  } finally { if (real) require.cache[yPath] = real; else delete require.cache[yPath]; }
+});

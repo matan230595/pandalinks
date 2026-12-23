@@ -26,6 +26,18 @@
       <button type="submit" id="lockBtn" class="btn primary">כניסה</button>
       <p class="lock-err" id="lockErr" role="alert"></p>
     </form>
+    <div id="patternLock" class="pattern-wrap" hidden>
+      <div id="patternPad" class="pattern-pad" aria-label="ציור תבנית"></div>
+      <p class="lock-err" id="patternErr" role="alert"></p>
+    </div>
+    <div class="quick" id="quick" hidden>
+      <div class="or"><span>או</span></div>
+      <div class="quick-btns">
+        <button type="button" class="btn faceid" id="btnFace" hidden><span class="fi" aria-hidden="true"></span><span id="faceLabel">Face ID</span></button>
+        <button type="button" class="btn" id="btnPatternMode" hidden>⋮⋮⋮ תבנית</button>
+        <button type="button" class="btn" id="btnPwMode" hidden>🔑 סיסמה</button>
+      </div>
+    </div>
   </div>
 </section>
 
@@ -108,6 +120,15 @@
       <label>סיסמה חדשה<input name="next" type="password" autocomplete="new-password" minlength="8" required></label>
       <button class="btn primary" type="submit">עדכן סיסמה</button>
     </form>
+    <h3>כניסה מהירה</h3>
+    <div class="row-btns">
+      <button class="btn" id="btnAddFace" type="button">הפעל Face ID / טביעת אצבע במכשיר הזה</button>
+    </div>
+    <ul class="devlist" id="faceList"></ul>
+    <div class="row-btns">
+      <button class="btn" id="btnSetPattern" type="button">הגדר תבנית</button>
+      <button class="btn danger" id="btnDelPattern" type="button" hidden>הסר תבנית</button>
+    </div>
     <h3>גיבוי ושחזור</h3>
     <div class="row-btns">
       <a class="btn" href="/api/export" download>ייצוא ל-JSON</a>
@@ -121,6 +142,20 @@
       <option value="0">אף פעם</option>
     </select>
     <p class="muted" id="ver"></p>
+  </div>
+</dialog>
+
+<!-- ============ PATTERN SETUP ============ -->
+<dialog id="patternDlg" class="sheet narrow">
+  <div class="sheet-inner pad">
+    <button class="close" data-close aria-label="סגירה">✕</button>
+    <h2>הגדרת תבנית</h2>
+    <p class="muted" id="patStep">צייר תבנית שעוברת לפחות 4 נקודות</p>
+    <div id="patternSetupPad" class="pattern-pad"></div>
+    <form id="patternForm" class="edit" hidden>
+      <label>הסיסמה הנוכחית (לאישור)<input name="current" type="password" autocomplete="current-password" required></label>
+      <button class="btn primary" type="submit">שמור תבנית</button>
+    </form>
   </div>
 </dialog>
 

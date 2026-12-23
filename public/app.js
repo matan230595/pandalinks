@@ -20,7 +20,7 @@
   const state = {
     links: [], meta: { categories: [], sources: [], total: 0 },
     f: { q: '', source: '', category: '', fav: false, unwatched: false, sort: store.get('sort', 'new') },
-    view: store.get('view', 'grid'), current: null, preview: null, setup: false,
+    view: store.get('view', 'grid'), current: null, preview: null, setup: false, methods: { pattern: false, passkey: false },
   };
 
   // ---------- tiny DOM builder (all text via textContent: no HTML injection) ----------
@@ -58,6 +58,82 @@
     t.textContent = msg; t.className = 'toast show' + (err ? ' err' : '');
     clearTimeout(toastT); toastT = setTimeout(() => t.className = 'toast', 2600);
   }
+
+
+  // ================= PATTERN PAD (3x3, like Android) =================
+  function patternPad(el, onDone) {
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg'); svg.setAttribute('viewBox', '0 0 300 300');
+    const line = document.createElementNS(NS, 'polyline'); line.setAttribute('class', 'line'); svg.append(line);
+    const dots = [];
+    for (let i = 0; i < 9; i++) {
+      const g = document.createElementNS(NS, 'g'); const cx = 50 + (i % 3) * 100, cy = 50 + Math.floor(i / 3) * 100;
+      const o = document.createElementNS(NS, 'circle'); o.setAttribute('class', 'dot-o'); o.setAttribute('cx', cx); o.setAttribute('cy', cy); o.setAttribute('r', 26);
+      const c = document.createElementNS(NS, 'circle'); c.setAttribute('class', 'dot-i'); c.setAttribute('cx', cx); c.setAttribute('cy', cy); c.setAttribute('r', 9);
+      g.append(o, c); svg.append(g); dots.push({ g, cx, cy });
+    }
+    el.replaceChildren(svg);
+    let seq = [], drawing = false, tail = null;
+    const pt = e => { const r = svg.getBoundingClientRect(); return [(e.clientX - r.left) * 300 / r.width, (e.clientY - r.top) * 300 / r.height]; };
+    const redraw = () => line.setAttribute('points', [...seq.map(i => `${dots[i].cx},${dots[i].cy}`), ...(tail ? [tail.join(',')] : [])].join(' '));
+    const hit = ([x, y]) => {
+      const i = dots.findIndex(d => Math.hypot(d.cx - x, d.cy - y) < 34);
+      if (i < 0 || seq.includes(i)) return;
+      if (seq.length) { // passing over a middle dot selects it too (as on Android)
+        const a = seq[seq.length - 1], ax = a % 3, ay = Math.floor(a / 3), bx = i % 3, by = Math.floor(i / 3);
+        if ((ax + bx) % 2 === 0 && (ay + by) % 2 === 0) { const mid = ((ay + by) / 2) * 3 + (ax + bx) / 2; if (!seq.includes(mid)) { seq.push(mid); dots[mid].g.classList.add('on'); } }
+      }
+      seq.push(i); dots[i].g.classList.add('on'); navigator.vibrate?.(8);
+    };
+    const reset = () => { seq = []; tail = null; dots.forEach(d => d.g.classList.remove('on')); el.classList.remove('bad', 'good'); redraw(); };
+    svg.addEventListener('pointerdown', e => { e.preventDefault(); reset(); drawing = true; svg.setPointerCapture(e.pointerId); hit(pt(e)); redraw(); });
+    svg.addEventListener('pointermove', e => { if (!drawing) return; const p = pt(e); hit(p); tail = p; redraw(); });
+    const end = () => { if (!drawing) return; drawing = false; tail = null; redraw(); if (seq.length) onDone(seq.slice()); };
+    svg.addEventListener('pointerup', end); svg.addEventListener('pointercancel', end);
+    return {
+      reset,
+      flash(kind) { el.classList.add(kind); if (kind === 'bad') navigator.vibrate?.([30, 40, 30]); setTimeout(reset, kind === 'bad' ? 700 : 400); },
+    };
+  }
+
+  // ================= FACE ID / PASSKEYS (WebAuthn) =================
+  const B64 = {
+    enc: buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''),
+    dec: s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4)), c => c.charCodeAt(0)),
+  };
+  const canPasskey = () => !!(window.PublicKeyCredential && navigator.credentials && window.isSecureContext);
+  function deviceName() {
+    const ua = navigator.userAgent;
+    if (/iPhone/.test(ua)) return 'iPhone'; if (/iPad|Macintosh.*Mobile/.test(ua)) return 'iPad';
+    if (/Android/.test(ua)) return 'Android'; if (/Windows/.test(ua)) return 'Windows'; if (/Mac/.test(ua)) return 'Mac';
+    return 'מכשיר';
+  }
+  function faceLabel() { const n = deviceName(); return n === 'iPhone' || n === 'iPad' ? 'Face ID' : n === 'Android' ? 'טביעת אצבע / פנים' : n === 'Windows' ? 'Windows Hello' : 'Touch ID'; }
+
+  async function faceLogin() {
+    const o = await api('/api/webauthn/login/options', { method: 'POST', body: {} });
+    const cred = await navigator.credentials.get({ publicKey: {
+      challenge: B64.dec(o.challenge), rpId: o.rpId, timeout: o.timeout, userVerification: 'required',
+      allowCredentials: o.allowCredentials.map(c => ({ type: 'public-key', id: B64.dec(c.id) })),
+    } });
+    const r = cred.response;
+    await api('/api/webauthn/login', { method: 'POST', body: { id: B64.enc(cred.rawId), clientDataJSON: B64.enc(r.clientDataJSON), authenticatorData: B64.enc(r.authenticatorData), signature: B64.enc(r.signature) } });
+  }
+
+  async function faceRegister() {
+    const o = await api('/api/webauthn/register/options', { method: 'POST', body: {} });
+    const cred = await navigator.credentials.create({ publicKey: {
+      ...o, challenge: B64.dec(o.challenge), user: { ...o.user, id: B64.dec(o.user.id) },
+      excludeCredentials: o.excludeCredentials.map(c => ({ type: 'public-key', id: B64.dec(c.id) })),
+    } });
+    const r = cred.response;
+    if (typeof r.getPublicKey !== 'function' || !r.getPublicKey()) throw new Error('הדפדפן הזה לא תומך. עדכן את הדפדפן או את מערכת ההפעלה.');
+    await api('/api/webauthn/register', { method: 'POST', body: {
+      id: B64.enc(cred.rawId), clientDataJSON: B64.enc(r.clientDataJSON), publicKey: B64.enc(r.getPublicKey()),
+      alg: r.getPublicKeyAlgorithm(), authenticatorData: r.getAuthenticatorData ? B64.enc(r.getAuthenticatorData()) : undefined, name: deviceName(),
+    } });
+  }
+  const webauthnError = e => e?.name === 'NotAllowedError' ? 'בוטל או שפג הזמן' : e?.name === 'InvalidStateError' ? 'המכשיר הזה כבר רשום' : (e?.message || 'שגיאה');
 
   // ================= LOCK SCREEN =================
   let coreAnim = null;
@@ -144,8 +220,40 @@
     $('#lockSub').textContent = state.setup ? 'הגדרת סיסמה ראשונה — לפחות 8 תווים' : 'הספרייה הפרטית שלך';
     $('#lockErr').textContent = ''; $('#pw').value = ''; $('#pw2').value = '';
     startCore();
-    setTimeout(() => $('#pw').focus(), 50);
+    setLockMode(!state.setup && state.methods.pattern && store.get('lockMode', 'pattern') === 'pattern' ? 'pattern' : 'password');
   }
+
+  let lockPad = null;
+  function setLockMode(mode) {
+    const m = state.methods, isPat = mode === 'pattern';
+    $('#lockForm').hidden = isPat; $('#patternLock').hidden = !isPat;
+    const face = !state.setup && m.passkey && canPasskey();
+    $('#btnFace').hidden = !face; $('#faceLabel').textContent = faceLabel();
+    $('#btnPatternMode').hidden = state.setup || !m.pattern || isPat;
+    $('#btnPwMode').hidden = !isPat;
+    $('#quick').hidden = $('#btnFace').hidden && $('#btnPatternMode').hidden && $('#btnPwMode').hidden;
+    $('#patternErr').textContent = '';
+    if (isPat) {
+      lockPad = patternPad($('#patternPad'), async seq => {
+        try { await api('/api/login', { method: 'POST', body: { pattern: seq } }); lockPad.flash('good'); store.set('lockMode', 'pattern'); unlocked(); }
+        catch (err) { lockPad.flash('bad'); $('#patternErr').textContent = err.message; }
+      });
+    } else setTimeout(() => $('#pw').focus(), 50);
+  }
+  function unlocked() {
+    state.setup = false;
+    $('#lock').classList.add('unlocking');
+    setTimeout(() => { $('#lock').hidden = true; stopCore(); }, 520);
+    return enterApp();
+  }
+  $('#btnPatternMode').addEventListener('click', () => setLockMode('pattern'));
+  $('#btnPwMode').addEventListener('click', () => { store.set('lockMode', 'password'); setLockMode('password'); });
+  $('#btnFace').addEventListener('click', async () => {
+    const b = $('#btnFace'); b.disabled = true; $('#lockErr').textContent = ''; $('#patternErr').textContent = '';
+    try { await faceLogin(); unlocked(); }
+    catch (e) { const msg = webauthnError(e); if ($('#patternLock').hidden) lockError(msg); else $('#patternErr').textContent = msg; }
+    finally { b.disabled = false; }
+  });
 
   $('#lockForm').addEventListener('submit', async e => {
     e.preventDefault();
@@ -158,10 +266,7 @@
     btn.disabled = true;
     try {
       await api(state.setup ? '/api/setup' : '/api/login', { method: 'POST', body: { password: pw } });
-      state.setup = false;
-      $('#lock').classList.add('unlocking');
-      setTimeout(() => { $('#lock').hidden = true; stopCore(); }, 520);
-      await enterApp();
+      await unlocked();
     } catch (err) { lockError(err.message); }
     finally { btn.disabled = false; }
   });
@@ -173,6 +278,7 @@
 
   async function lockNow() {
     try { await api('/api/logout', { method: 'POST' }); } catch { /* ignore */ }
+    try { const st = await api('/api/state'); state.methods = { pattern: st.pattern, passkey: st.passkey }; } catch { /* keep */ }
     showLock({ setup: false });
   }
 
@@ -465,6 +571,53 @@
     try { await api('/api/password', { method: 'POST', body: { current: f.elements.current.value, next: f.elements.next.value } }); f.reset(); toast('הסיסמה עודכנה'); }
     catch (err) { toast(err.message, true); }
   });
+  async function renderQuickSettings() {
+    try {
+      const [st, { passkeys }] = await Promise.all([api('/api/state'), api('/api/webauthn/list')]);
+      state.methods = { pattern: st.pattern, passkey: st.passkey };
+      $('#btnSetPattern').textContent = st.pattern ? 'שנה תבנית' : 'הגדר תבנית';
+      $('#btnDelPattern').hidden = !st.pattern;
+      $('#btnAddFace').hidden = !canPasskey();
+      $('#btnAddFace').textContent = `הפעל ${faceLabel()} במכשיר הזה`;
+      $('#faceList').replaceChildren(...passkeys.map(k => h('li', {},
+        h('span', { text: '🔐 ' + (k.name || 'מכשיר') }),
+        h('small', { text: k.lastUsed ? 'שימוש אחרון ' + fmtDate(k.lastUsed) : 'נוסף ' + fmtDate(k.createdAt) }),
+        h('button', { type: 'button', onclick: async () => { if (!confirm(`להסיר את ${k.name}?`)) return; await api(`/api/webauthn/${k.id}`, { method: 'DELETE' }); renderQuickSettings(); } }, 'הסר'))));
+    } catch (e) { toast(e.message, true); }
+  }
+  $('#btnSettings').addEventListener('click', renderQuickSettings);
+  $('#btnAddFace').addEventListener('click', async e => {
+    const b = e.currentTarget; b.disabled = true;
+    try { await faceRegister(); toast(`${faceLabel()} הופעל ✓`); renderQuickSettings(); }
+    catch (err) { toast(webauthnError(err), true); }
+    finally { b.disabled = false; }
+  });
+  let newPattern = null, setupPad = null;
+  $('#btnSetPattern').addEventListener('click', () => {
+    newPattern = null; $('#patternForm').hidden = true; $('#patStep').textContent = 'צייר תבנית שעוברת לפחות 4 נקודות';
+    setupPad = patternPad($('#patternSetupPad'), seq => {
+      if (seq.length < 4) { setupPad.flash('bad'); $('#patStep').textContent = 'קצר מדי — לפחות 4 נקודות'; return; }
+      if (!newPattern) { newPattern = seq; setupPad.flash('good'); $('#patStep').textContent = 'צייר שוב לאישור'; return; }
+      if (newPattern.join() !== seq.join()) { setupPad.flash('bad'); newPattern = null; $('#patStep').textContent = 'לא תואם — מתחילים מחדש'; return; }
+      setupPad.flash('good'); $('#patStep').textContent = 'מעולה. הקלד את הסיסמה הנוכחית לאישור'; $('#patternForm').hidden = false;
+      $('#patternForm').elements.current.focus();
+    });
+    $('#patternDlg').showModal();
+  });
+  $('#patternForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    const form = e.currentTarget; // currentTarget is null after the first await
+    try {
+      await api('/api/pattern', { method: 'POST', body: { current: form.elements.current.value, pattern: newPattern } });
+      form.reset(); $('#patternDlg').close(); store.set('lockMode', 'pattern'); toast('התבנית נשמרה ✓'); renderQuickSettings();
+    } catch (err) { toast(err.message, true); }
+  });
+  $('#btnDelPattern').addEventListener('click', async () => {
+    const current = prompt('להסרת התבנית הקלד את הסיסמה הנוכחית:');
+    if (!current) return;
+    try { await api('/api/pattern', { method: 'POST', body: { current, pattern: null } }); toast('התבנית הוסרה'); renderQuickSettings(); }
+    catch (err) { toast(err.message, true); }
+  });
   $('#idleSel').addEventListener('change', e => { store.set('idle', Number(e.target.value)); toast('נשמר'); });
   $('#importFile').addEventListener('change', async e => {
     const file = e.target.files[0]; e.target.value = '';
@@ -482,6 +635,7 @@
     try {
       const s = await api('/api/state');
       $('#ver').textContent = `PandaVideosLinks v${s.version}`;
+      state.methods = { pattern: !!s.pattern, passkey: !!s.passkey };
       if (s.authed) { $('#lock').hidden = true; await enterApp(); }
       else showLock({ setup: s.setup });
     } catch { showLock({ setup: false }); }

@@ -30,6 +30,9 @@ const { safeFetch } = require('./lib/safefetch');
       } catch (e) { console.log(`  [FAIL] ${name.padEnd(11)} ${Date.now() - t}ms  ${e.code || ''} ${e.message}`); }
     }
   }
+  try { const { findBinary } = require('./lib/ytdlp'); const b = findBinary();
+    console.log('  yt-dlp  :', b ? require('node:child_process').execFileSync(b, ['--version']).toString().trim() + '  (' + b + ')' : 'not installed');
+  } catch (e) { console.log('  yt-dlp  : error ' + e.message); }
   for (const h of ['https://www.google.com']) {
     try { const r = await safeFetch(h, { maxBytes: 2000 }); console.log(`  net ${h} -> HTTP ${r.status}`); }
     catch (e) { console.log(`  net ${h} -> ${e.code || ''} ${e.message}`); }
