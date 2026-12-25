@@ -13,6 +13,7 @@ const { safeFetch } = require('./lib/safefetch');
 const { hashPassword, checkPassword } = require('./lib/auth');
 const wa = require('./lib/webauthn');
 const { createBot } = require('./lib/telegram');
+const { createAI, PROVIDERS, COMPLETE_SYSTEM, buildCompletePrompt, parseJsonLoose, sanitizeSuggestion } = require('./lib/ai');
 process.umask(0o077); // new data files (db, thumbnails) readable only by the app user
 
 const PORT = Number(process.env.PORT || 3201);
@@ -231,6 +232,16 @@ function metaCounts() {
   };
 }
 
+// ---------- AI ----------
+const ai = createAI(db);
+function libraryLists() {
+  return {
+    categories: db.prepare("SELECT DISTINCT category c FROM links WHERE category <> '' ORDER BY c").all().map(r => r.c),
+    actors: countList('actors', 400).map(([a]) => a),
+    studios: db.prepare("SELECT DISTINCT studio s FROM links WHERE studio <> '' ORDER BY s").all().map(r => r.s),
+  };
+}
+
 // ---------- Telegram bot ----------
 const bot = createBot({ getSetting, setSetting, delSetting, saveLink, appUrl: () => getSetting('public_url') || 'https://p-links.panda-il.com' });
 
@@ -403,6 +414,36 @@ async function handle(req, res) {
   if (p === '/api/telegram/code' && method === 'POST') { bot.newCode(); delSetting('tg_chat_id'); return send(res, 200, bot.info()); }
   if (p === '/api/telegram' && method === 'DELETE') { bot.remove(); return send(res, 200, bot.info()); }
 
+  // ---- AI keys (stored server-side; only last 4 chars go back) ----
+  if (p === '/api/ai/providers' && method === 'GET') {
+    return send(res, 200, { providers: Object.entries(PROVIDERS).map(([id, v]) => ({ id, label: v.label, defaultModel: v.model, needsBase: id === 'custom' })) });
+  }
+  if (p === '/api/ai/keys' && method === 'GET') return send(res, 200, { keys: ai.list() });
+  if (p === '/api/ai/keys' && method === 'POST') return send(res, 201, { key: ai.add(await readJson(req)) });
+  if ((m0 = p.match(/^\/api\/ai\/keys\/(\d+)$/))) {
+    if (method === 'PATCH') return send(res, 200, { key: ai.update(Number(m0[1]), await readJson(req)) });
+    if (method === 'DELETE') { ai.remove(Number(m0[1])); return send(res, 200, { ok: true }); }
+  }
+  if ((m0 = p.match(/^\/api\/ai\/keys\/(\d+)\/test$/)) && method === 'POST') {
+    try { return send(res, 200, await ai.test(Number(m0[1]))); } catch (e) { return fail(res, e.status && e.status < 500 ? e.status : 502, e.message); }
+  }
+  if (p === '/api/ai/complete' && method === 'POST') {
+    const b = await readJson(req);
+    let info;
+    if (b.id) {
+      const r = db.prepare('SELECT * FROM links WHERE id=?').get(Number(b.id));
+      if (!r) return fail(res, 404, 'לא נמצא');
+      const a = toApi(r); info = { ...a, siteName: a.siteName };
+    } else info = await getMeta(b.url);
+    info.current = b.current && typeof b.current === 'object' ? b.current : {};
+    const lists = libraryLists();
+    let out;
+    try { out = await ai.run(COMPLETE_SYSTEM, buildCompletePrompt(info, lists)); }
+    catch (e) { return fail(res, e.status || 502, e.message); }
+    let raw; try { raw = parseJsonLoose(out.text); } catch (e) { return fail(res, 502, `${out.used.label}: ${e.message}`); }
+    return send(res, 200, { suggestion: sanitizeSuggestion(raw, info, lists), used: out.used });
+  }
+
   if (p === '/api/meta' && method === 'GET') return send(res, 200, metaCounts());
   if (p === '/api/links' && method === 'GET') return send(res, 200, { links: listLinks(Object.fromEntries(url.searchParams)) });
 
@@ -452,8 +493,8 @@ async function handle(req, res) {
     if (!row) return fail(res, 404, 'לא נמצא');
     const meta = await getMeta(row.url, true);
     const r = rowFromMeta(meta);
-    db.prepare(`UPDATE links SET description=?, author=?, site_name=?, thumb_remote=?, favicon=?, embed_type=?, embed_src=?, embed_ratio=?, embed_sandbox=?, embed_fallback=?, duration=?, fetch_status=?, updated_at=? WHERE id=?`)
-      .run(r.description, r.author, r.site_name, r.thumb_remote, r.favicon, r.embed_type, r.embed_src, r.embed_ratio, r.embed_sandbox, r.embed_fallback, r.duration, r.fetch_status, now(), id);
+    db.prepare(`UPDATE links SET description=?, author=?, site_name=?, thumb_remote=?, favicon=?, embed_type=?, embed_src=?, embed_ratio=?, embed_sandbox=?, embed_fallback=?, keywords=?, published_at=?, duration=?, fetch_status=?, updated_at=? WHERE id=?`)
+      .run(r.description, r.author, r.site_name, r.thumb_remote, r.favicon, r.embed_type, r.embed_src, r.embed_ratio, r.embed_sandbox, r.embed_fallback, r.keywords, r.published_at, r.duration, r.fetch_status, now(), id);
     if (!row.title_custom) db.prepare('UPDATE links SET title=? WHERE id=?').run(r.title, id);
     await cacheThumb(id);
     return send(res, 200, { link: toApi(db.prepare('SELECT * FROM links WHERE id=?').get(id)) });

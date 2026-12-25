@@ -97,8 +97,10 @@
         <button class="btn" id="dFav">★ מועדף</button>
         <button class="btn" id="dWatched">✓ נצפה</button>
         <button class="btn" id="dRefresh">⟳ רענן פרטים</button>
+        <button class="btn" id="dFeed" title="גלילה במסך מלא בין הסרטונים ברשימה הנוכחית">⇅ פיד</button>
       </div>
       <form id="editForm" class="edit">
+        <button class="btn ai-btn" type="button" id="dAI">✨ השלם עם AI</button>
         <label>כותרת<input name="title" maxlength="300"></label>
         <label>קטגוריה<input name="category" list="catList" maxlength="60" placeholder="למשל: מוזיקה"></label>
         <label>שחקנים<input name="actors" list="actorList" placeholder="מופרדים בפסיק"></label>
@@ -134,6 +136,8 @@
       <button class="btn" id="btnSetPattern" type="button">הגדר תבנית</button>
       <button class="btn danger" id="btnDelPattern" type="button" hidden>הסר תבנית</button>
     </div>
+    <h3>AI — השלמת פרטים אוטומטית</h3>
+    <div id="aiBox" class="ai-box"></div>
     <h3>בוט טלגרם</h3>
     <div id="tgBox" class="tg"></div>
     <h3>גיבוי ושחזור</h3>
@@ -165,6 +169,13 @@
     </form>
   </div>
 </dialog>
+
+<!-- ============ VERTICAL FEED ============ -->
+<div id="feed" class="feed" hidden aria-label="פיד מסך מלא">
+  <div class="feed-scroll" id="feedScroll"></div>
+  <button class="feed-close" id="feedClose" aria-label="סגירת הפיד">✕</button>
+  <div class="feed-count" id="feedCount"></div>
+</div>
 
 <datalist id="catList"></datalist>
 <datalist id="actorList"></datalist>

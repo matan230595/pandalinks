@@ -214,6 +214,7 @@
     $('#app').hidden = true;
     document.querySelectorAll('dialog[open]').forEach(d => d.close());
     $('#player').replaceChildren();
+    if (!$('#feed').hidden) closeFeed();
     $('#pw2').hidden = !state.setup; $('#pw2').required = state.setup;
     $('#pw').autocomplete = state.setup ? 'new-password' : 'current-password';
     $('#lockBtn').textContent = state.setup ? 'יצירת סיסמה וכניסה' : 'כניסה';
@@ -452,8 +453,9 @@
     if (dup) notes.push(h('p', { class: 'pv-note warn' }, 'הקישור הזה כבר שמור. ', h('a', { href: '#', onclick: e => { e.preventDefault(); openDetail(dup.id); } }, 'פתח אותו')));
     if (p.status === 'partial') notes.push(h('p', { class: 'pv-note warn', text: 'חלק מהפרטים לא נמשכו מהמקור. אפשר להשלים ידנית.' }));
     notes.push(h('p', { class: 'pv-note', text: p.embed?.type && p.embed.type !== 'none' ? '▶ ניתן לצפייה בתוך המערכת' : 'המקור לא מאפשר נגן מוטמע. יישמר עם כל הפרטים וקישור למקור.' }));
+    const aiBtn = h('button', { class: 'btn ai-btn', type: 'button' }, '✨ השלם עם AI');
     const form = h('form', { class: 'edit' },
-      ...notes,
+      ...notes, aiBtn,
       h('label', {}, 'כותרת', h('input', { name: 'title', value: p.title || '', maxlength: 300 })),
       h('label', {}, 'קטגוריה', h('input', { name: 'category', list: 'catList', maxlength: 60, placeholder: 'למשל: מוזיקה', value: store.get('lastCat', '') })),
       h('label', {}, 'שחקנים', h('input', { name: 'actors', list: 'actorList', placeholder: 'מופרדים בפסיק' })),
@@ -475,6 +477,7 @@
         await reload();
       } catch (err) { toast(err.message, true); btn.disabled = false; }
     });
+    aiBtn.addEventListener('click', () => runAI(aiBtn, form, { url: p.url }, p.title));
     pv.replaceChildren(t, form);
   }
   function closePreview() { pvSeq++; pv.hidden = true; pv.replaceChildren(); state.preview = null; }
@@ -585,6 +588,94 @@
     catch (e) { toast(e.message, true); }
   });
 
+
+  // ================= VERTICAL FEED (one video per screen, swipe up/down) =================
+  const feed = { list: [], io: null, active: -1, muted: store.get('feedMuted', false) };
+  function openFeed(startId) {
+    const list = filtered();                       // exactly the list the user is filtering right now
+    if (!list.length) return;
+    feed.list = list;
+    const start = Math.max(0, list.findIndex(x => x.id === startId));
+    $('#detail').open && $('#detail').close();
+    const scroll = $('#feedScroll');
+    scroll.replaceChildren(...list.map((l, i) => slideEl(l, i)));
+    $('#feed').hidden = false; document.body.style.overflow = 'hidden';
+    feed.io?.disconnect();
+    feed.io = new IntersectionObserver(entries => {
+      for (const en of entries) if (en.isIntersecting && en.intersectionRatio > 0.6) activate(Number(en.target.dataset.i));
+    }, { root: scroll, threshold: [0.6] });
+    scroll.querySelectorAll('.slide').forEach(sl => feed.io.observe(sl));
+    scroll.scrollTop = start * scroll.clientHeight;
+    requestAnimationFrame(() => { scroll.scrollTop = start * scroll.clientHeight; activate(start); });
+  }
+  function closeFeed() {
+    feed.io?.disconnect(); feed.io = null; feed.active = -1;
+    $('#feedScroll').replaceChildren(); $('#feed').hidden = true; document.body.style.overflow = '';
+    render();
+  }
+  function slideEl(l, i) {
+    const sl = h('section', { class: 'slide', 'data-i': i, 'aria-label': l.title || '' });
+    if (l.thumbnail) sl.append(h('div', { class: 'bg', style: { backgroundImage: `url("${String(l.thumbnail).replace(/"/g, '%22')}")` } }));
+    const stage = h('div', { class: 'stage' }); sl.append(stage); posterInto(stage, l);
+    sl.append(h('div', { class: 'slide-ui' },
+      h('h3', { text: l.title || l.url }),
+      h('div', { class: 'sub' }, h('span', { class: 'badge', style: { position: 'static' } }, h('span', { class: 'dot', style: { '--c': src(l.source).c } }), src(l.source).label),
+        [l.actors?.slice(0, 3).join(', '), l.studio, l.author].filter(Boolean)[0] ? h('span', { text: [l.actors?.slice(0, 3).join(', '), l.studio].filter(Boolean).join(' · ') || l.author }) : null,
+        l.category ? h('span', { class: 'cat', text: l.category }) : null)));
+    sl.append(slideActs(l));
+    return sl;
+  }
+  function posterInto(stage, l) {
+    stage.replaceChildren(l.thumbnail ? h('img', { class: 'poster', src: l.thumbnail, alt: '', referrerpolicy: 'no-referrer', loading: 'lazy' }) : h('div', { class: 'ph-big', text: src(l.source).label }));
+  }
+  function slideActs(l) {
+    const b = (txt, sub, on, fn, title) => { const x = h('button', { type: 'button', class: on ? 'on' : null, title, 'aria-label': title }, txt, h('small', { text: sub })); x.addEventListener('click', fn); return x; };
+    return h('div', { class: 'slide-acts' },
+      b('★', 'מועדף', l.favorite, () => feedPatch(l, { favorite: !l.favorite }), 'מועדף'),
+      b('✓', 'נצפה', l.watched, () => feedPatch(l, { watched: !l.watched }), 'נצפה'),
+      b('ⓘ', 'פרטים', false, () => { pauseActive(); openDetail(l.id); }, 'פרטים'),
+      h('a', { href: l.url, target: '_blank', rel: 'noopener noreferrer', title: 'פתיחה באתר', 'aria-label': 'פתיחה באתר' }, '↗', h('small', { text: 'באתר' })));
+  }
+  async function feedPatch(l, body) {
+    try {
+      const { link } = await api(`/api/links/${l.id}`, { method: 'PATCH', body });
+      Object.assign(l, link);
+      const sl = $(`#feedScroll .slide[data-i="${feed.list.indexOf(l)}"]`);
+      sl?.querySelector('.slide-acts').replaceWith(slideActs(l));
+    } catch (e) { toast(e.message, true); }
+  }
+  function pauseActive() { $('#feedScroll .slide video')?.pause(); }
+  function activate(i) {
+    if (i === feed.active || !feed.list[i]) return;
+    const scroll = $('#feedScroll');
+    if (feed.active >= 0) { const old = scroll.querySelector(`.slide[data-i="${feed.active}"] .stage`); if (old) posterInto(old, feed.list[feed.active]); }
+    feed.active = i;
+    $('#feedCount').textContent = `${i + 1} / ${feed.list.length}`;
+    const l = feed.list[i]; const stage = scroll.querySelector(`.slide[data-i="${i}"] .stage`);
+    const player = buildPlayer(l);
+    stage.replaceChildren(player);
+    const v = player.tagName === 'VIDEO' ? player : null;
+    if (v) {
+      v.loop = true; v.muted = feed.muted;
+      v.play().catch(() => { // browsers block sound without a tap: start muted, offer unmute
+        v.muted = true; v.play().catch(() => {});
+        const um = h('button', { class: 'unmute', type: 'button' }, '🔇 הקש לסאונד');
+        um.addEventListener('click', () => { v.muted = false; feed.muted = false; store.set('feedMuted', false); v.play(); um.remove(); });
+        stage.append(um);
+      });
+      v.addEventListener('volumechange', () => { feed.muted = v.muted; store.set('feedMuted', v.muted); });
+    }
+  }
+  $('#feedClose').addEventListener('click', closeFeed);
+  addEventListener('keydown', e => {
+    if ($('#feed').hidden || $('#detail').open) return;
+    const sc = $('#feedScroll');
+    if (e.key === 'Escape') closeFeed();
+    else if (e.key === 'ArrowDown' || e.key === 'j') { e.preventDefault(); sc.scrollBy({ top: sc.clientHeight, behavior: 'smooth' }); }
+    else if (e.key === 'ArrowUp' || e.key === 'k') { e.preventDefault(); sc.scrollBy({ top: -sc.clientHeight, behavior: 'smooth' }); }
+  });
+  $('#dFeed').addEventListener('click', () => openFeed(state.current.id));
+
   // ================= SETTINGS =================
   $('#pwForm').addEventListener('submit', async e => {
     e.preventDefault(); const f = e.currentTarget;
@@ -606,6 +697,80 @@
     } catch (e) { toast(e.message, true); }
   }
   $('#btnSettings').addEventListener('click', renderQuickSettings);
+
+
+  // ================= AI =================
+  let aiProviders = null;
+  async function renderAI() {
+    const box = $('#aiBox');
+    try {
+      if (!aiProviders) aiProviders = (await api('/api/ai/providers')).providers;
+      const { keys } = await api('/api/ai/keys');
+      const items = keys.map((k, i) => {
+        const st = k.coolingUntil ? h('span', { class: 'st cool', text: '⏳ בהמתנה (מכסה/תקלה) עד ' + new Date(k.coolingUntil).toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' }) })
+          : k.lastError ? h('span', { class: 'st err', text: '⚠ ' + k.lastError })
+          : k.lastOkAt ? h('span', { class: 'st ok', text: '✓ עבד לאחרונה ' + fmtDate(k.lastOkAt) }) : h('span', { class: 'st', text: 'עוד לא נוסה' });
+        const act = (label, fn, cls) => h('button', { type: 'button', class: cls || null, onclick: async () => { try { await fn(); } catch (e) { toast(e.message, true); } renderAI(); } }, label);
+        return h('li', {},
+          h('div', { class: 'ktop' }, h('b', { text: `${i + 1}. ${k.providerLabel}${k.label ? ' — ' + k.label : ''}` }), h('span', { class: 'mono', text: '••••' + k.last4 })),
+          h('span', { class: 'mono', text: 'model: ' + (k.model || k.defaultModel || '—') }),
+          st,
+          h('div', { class: 'acts' },
+            i > 0 ? act('↑', () => api(`/api/ai/keys/${k.id}`, { method: 'PATCH', body: { move: 'up' } })) : null,
+            i < keys.length - 1 ? act('↓', () => api(`/api/ai/keys/${k.id}`, { method: 'PATCH', body: { move: 'down' } })) : null,
+            act('בדוק', async () => { const r = await api(`/api/ai/keys/${k.id}/test`, { method: 'POST', body: {} }); toast(r.ok ? `✓ ${k.providerLabel} עונה` : 'ענה, אבל לא כמצופה: ' + r.sample, !r.ok); }),
+            act(k.enabled ? 'כבה' : 'הפעל', () => api(`/api/ai/keys/${k.id}`, { method: 'PATCH', body: { enabled: !k.enabled } })),
+            act('שנה מודל', async () => { const m = prompt('שם המודל (ריק = ברירת מחדל):', k.model || ''); if (m !== null) await api(`/api/ai/keys/${k.id}`, { method: 'PATCH', body: { model: m } }); }),
+            act('מחק', async () => { if (confirm('למחוק את המפתח?')) await api(`/api/ai/keys/${k.id}`, { method: 'DELETE' }); }, 'del')));
+      });
+      const sel = h('select', { 'aria-label': 'ספק' }, ...aiProviders.map(pv => h('option', { value: pv.id }, pv.label)));
+      const key = h('input', { type: 'password', placeholder: 'מפתח API', autocomplete: 'off', dir: 'ltr' });
+      const model = h('input', { placeholder: 'מודל (לא חובה)', dir: 'ltr' });
+      const baseUrl = h('input', { placeholder: 'https://… (לספק מותאם בלבד)', dir: 'ltr', hidden: true });
+      const label = h('input', { placeholder: 'כינוי (לא חובה), למשל: חשבון עבודה', maxlength: 40 });
+      const syncSel = () => { const pv = aiProviders.find(x => x.id === sel.value); model.placeholder = pv.defaultModel ? `מודל (ברירת מחדל: ${pv.defaultModel})` : 'מודל (חובה)'; baseUrl.hidden = !pv.needsBase; };
+      sel.addEventListener('change', syncSel); syncSel();
+      const add = h('button', { class: 'btn primary', type: 'button' }, 'הוסף מפתח');
+      add.addEventListener('click', async () => {
+        add.disabled = true;
+        try { await api('/api/ai/keys', { method: 'POST', body: { provider: sel.value, apiKey: key.value, model: model.value, baseUrl: baseUrl.value, label: label.value } }); key.value = ''; toast('המפתח נשמר בשרת ✓'); renderAI(); }
+        catch (e) { toast(e.message, true); add.disabled = false; }
+      });
+      box.replaceChildren(
+        h('p', { text: 'אפשר להוסיף כמה מפתחות. הם נוסים לפי הסדר — אם ספק נופל או שנגמרה המכסה, הבא בתור עונה. המפתח נשמר בשרת בלבד; כאן רואים רק 4 תווים אחרונים.' }),
+        keys.length ? h('ul', { class: 'ai-keys' }, ...items) : h('p', { text: 'עוד אין מפתחות.' }),
+        h('div', { class: 'ai-add' }, sel, key, model, baseUrl, label, add));
+    } catch (e) { box.replaceChildren(h('p', { class: 'err', text: e.message })); }
+  }
+  $('#btnSettings').addEventListener('click', renderAI);
+
+  // fill a form from an AI suggestion: empty fields get filled, lists are merged, the title is replaced only if the user didn't edit it
+  function applySuggestion(form, sug, autoTitle) {
+    const el = form.elements; const changed = [];
+    const set = (name, val) => { if (!el[name] || !val) return; el[name].value = val; el[name].classList.add('ai-filled'); changed.push(name); };
+    if (sug.title && (!el.title.value.trim() || el.title.value.trim() === (autoTitle || '').trim())) set('title', sug.title);
+    if (sug.category && !el.category.value.trim()) set('category', sug.category);
+    if (sug.studio && !el.studio.value.trim()) set('studio', sug.studio);
+    const merge = (name, arr) => { if (!arr?.length) return; const cur = el[name].value.split(/[,،]/).map(x => x.trim()).filter(Boolean); const next = [...new Set([...cur, ...arr])]; if (next.length > cur.length) set(name, next.join(', ')); };
+    merge('actors', sug.actors); merge('tags', sug.tags);
+    if (sug.notes && !el.notes.value.trim()) set('notes', sug.notes);
+    setTimeout(() => form.querySelectorAll('.ai-filled').forEach(x => x.classList.remove('ai-filled')), 4000);
+    return changed;
+  }
+  async function runAI(btn, form, target, autoTitle) {
+    const el = form.elements; btn.disabled = true; const label = btn.textContent; btn.textContent = '✨ חושב…';
+    try {
+      const current = { title: el.title.value, category: el.category.value, actors: el.actors.value, studio: el.studio.value, tags: el.tags.value, notes: el.notes.value };
+      const r = await api('/api/ai/complete', { method: 'POST', body: { ...target, current } });
+      const changed = applySuggestion(form, r.suggestion, autoTitle);
+      const dropped = (r.suggestion.dropped?.actors || 0) + (r.suggestion.dropped?.studio || 0);
+      let note = form.querySelector('.ai-note');
+      if (!note) { note = h('p', { class: 'ai-note' }); btn.after(note); }
+      note.textContent = `${changed.length ? 'מולא ע״י ' : 'אין מה להוסיף — '}${r.used.label}${dropped ? ` · ${dropped} שמות לא נכנסו כי לא מופיעים במקור` : ''}. בדוק לפני שמירה.`;
+    } catch (e) { toast(e.message, true); }
+    finally { btn.disabled = false; btn.textContent = label; }
+  }
+  $('#dAI').addEventListener('click', e => runAI(e.currentTarget, $('#editForm'), { id: state.current.id }, state.current.title));
 
   // ---------- Telegram bot settings ----------
   async function renderTelegram() {
