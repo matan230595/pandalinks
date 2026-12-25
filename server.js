@@ -9,11 +9,12 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { open, COLS, rowFromMeta, toApi, cleanTags, cleanList } = require('./lib/db');
 const { unfurl, cleanUrl } = require('./lib/unfurl');
-const { safeFetch } = require('./lib/safefetch');
+const { safeFetch, openStream } = require('./lib/safefetch');
 const { hashPassword, checkPassword } = require('./lib/auth');
 const wa = require('./lib/webauthn');
 const { createBot } = require('./lib/telegram');
-const { createAI, PROVIDERS, COMPLETE_SYSTEM, buildCompletePrompt, parseJsonLoose, sanitizeSuggestion } = require('./lib/ai');
+const { createAI, PROVIDERS, COMPLETE_SYSTEM, buildCompletePrompt, parseJsonLoose, sanitizeSuggestion, SEARCH_SYSTEM, sanitizeSearch, buildSearchPrompt,
+  CHAT_SYSTEM, buildLibraryContext, DEDUPE_SYSTEM, heuristicGroups, sanitizeGroups } = require('./lib/ai');
 process.umask(0o077); // new data files (db, thumbnails) readable only by the app user
 
 const PORT = Number(process.env.PORT || 3201);
@@ -44,7 +45,7 @@ const SECURITY_HEADERS = {
   'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
   'Content-Security-Policy': [
     "default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'",
-    "img-src 'self' data: https:", "media-src 'self' https: blob:", "frame-src https:",
+    "img-src 'self' data: https:", process.env.ALLOW_PRIVATE_FETCH === '1' ? "media-src 'self' https: http: blob:" : "media-src 'self' https: blob:", "frame-src https:",
     "connect-src 'self'", "font-src 'self'", "base-uri 'none'", "form-action 'self'", "frame-ancestors 'none'", "object-src 'none'",
   ].join('; '),
 };
@@ -213,7 +214,9 @@ function listLinks(q) {
   if (q.unwatched === '1') where.push('watched = 0');
   const order = { old: 'created_at ASC', title: 'title COLLATE NOCASE ASC' }[q.sort] || 'created_at DESC';
   const sql = `SELECT * FROM links ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY ${order} LIMIT 2000`;
-  return db.prepare(sql).all(...args).map(toApi);
+  const cmap = new Map();
+  for (const r of db.prepare('SELECT collection_id c, link_id l FROM collection_items').all()) { if (!cmap.has(r.l)) cmap.set(r.l, []); cmap.get(r.l).push(r.c); }
+  return db.prepare(sql).all(...args).map(r => ({ ...toApi(r), collections: cmap.get(r.id) || [] }));
 }
 
 function countList(col, limit) {
@@ -239,7 +242,31 @@ function libraryLists() {
     categories: db.prepare("SELECT DISTINCT category c FROM links WHERE category <> '' ORDER BY c").all().map(r => r.c),
     actors: countList('actors', 400).map(([a]) => a),
     studios: db.prepare("SELECT DISTINCT studio s FROM links WHERE studio <> '' ORDER BY s").all().map(r => r.s),
+    tags: countList('tags', 200).map(([t]) => t),
   };
+}
+
+// rename / merge names across the whole library (actors are a comma list, studio a single value)
+function renameNames(field, from, to) {
+  const fromSet = new Set(from.map(x => String(x).trim()).filter(Boolean)); to = String(to || '').trim().replace(/\s+/g, ' ');
+  if (!fromSet.size) return 0;
+  let n = 0;
+  if (field === 'studio') {
+    for (const f of fromSet) n += Number(db.prepare('UPDATE links SET studio=? WHERE studio=?').run(to.slice(0, 80), f).changes);
+    return n;
+  }
+  for (const r of db.prepare("SELECT id, actors FROM links WHERE actors <> ''").all()) {
+    const list = r.actors.split(','); if (!list.some(a => fromSet.has(a))) continue;
+    const next = [...new Set(list.map(a => (fromSet.has(a) ? to : a)).filter(Boolean))];
+    db.prepare('UPDATE links SET actors=? WHERE id=?').run(cleanList(next), r.id); n++;
+  }
+  return n;
+}
+function collectionsList() {
+  return db.prepare(`SELECT c.id, c.name, c.position, COUNT(i.link_id) AS count,
+      (SELECT l.id FROM collection_items i2 JOIN links l ON l.id=i2.link_id WHERE i2.collection_id=c.id ORDER BY i2.added_at DESC LIMIT 1) AS coverId
+    FROM collections c LEFT JOIN collection_items i ON i.collection_id=c.id GROUP BY c.id ORDER BY c.position, c.id`).all()
+    .map(c => { const cov = c.coverId && db.prepare('SELECT * FROM links WHERE id=?').get(c.coverId); return { id: c.id, name: c.name, count: c.count, cover: cov ? toApi(cov).thumbnail : null }; });
 }
 
 // ---------- Telegram bot ----------
@@ -444,6 +471,103 @@ async function handle(req, res) {
     return send(res, 200, { suggestion: sanitizeSuggestion(raw, info, lists), used: out.used });
   }
 
+  // ---- collections ----
+  if (p === '/api/collections' && method === 'GET') return send(res, 200, { collections: collectionsList() });
+  if (p === '/api/collections' && method === 'POST') {
+    const name = String((await readJson(req)).name || '').trim().slice(0, 60);
+    if (!name) return fail(res, 400, 'צריך שם לאוסף');
+    const pos = (db.prepare('SELECT MAX(position) m FROM collections').get().m ?? 0) + 1;
+    const id = Number(db.prepare('INSERT INTO collections(name,position,created_at) VALUES(?,?,?)').run(name, pos, now()).lastInsertRowid);
+    return send(res, 201, { collection: collectionsList().find(c => c.id === id) });
+  }
+  if ((m0 = p.match(/^\/api\/collections\/(\d+)$/))) {
+    const id = Number(m0[1]);
+    if (method === 'PATCH') { const name = String((await readJson(req)).name || '').trim().slice(0, 60); if (!name) return fail(res, 400, 'צריך שם'); db.prepare('UPDATE collections SET name=? WHERE id=?').run(name, id); return send(res, 200, { ok: true }); }
+    if (method === 'DELETE') { db.prepare('DELETE FROM collection_items WHERE collection_id=?').run(id); db.prepare('DELETE FROM collections WHERE id=?').run(id); return send(res, 200, { ok: true }); }
+  }
+  if ((m0 = p.match(/^\/api\/collections\/(\d+)\/items$/)) && method === 'POST') {
+    const id = Number(m0[1]); const { linkId, add } = await readJson(req);
+    if (!db.prepare('SELECT 1 FROM collections WHERE id=?').get(id) || !db.prepare('SELECT 1 FROM links WHERE id=?').get(Number(linkId))) return fail(res, 404, 'לא נמצא');
+    if (add === false) db.prepare('DELETE FROM collection_items WHERE collection_id=? AND link_id=?').run(id, Number(linkId));
+    else db.prepare('INSERT OR IGNORE INTO collection_items(collection_id,link_id,added_at) VALUES(?,?,?)').run(id, Number(linkId), now());
+    return send(res, 200, { ok: true });
+  }
+
+  // ---- viewing progress (resume) ----
+  if ((m0 = p.match(/^\/api\/links\/(\d+)\/progress$/)) && method === 'POST') {
+    const t = Number((await readJson(req)).t);
+    if (!Number.isFinite(t) || t < 0) return fail(res, 400, 'זמן לא תקין');
+    db.prepare('UPDATE links SET progress=?, last_viewed=? WHERE id=?').run(Math.round(t * 10) / 10, now(), Number(m0[1]));
+    return send(res, 200, { ok: true });
+  }
+
+  // ---- download a copy to the device (streamed through, never written to the server's disk) ----
+  if ((m0 = p.match(/^\/api\/links\/(\d+)\/download$/)) && method === 'GET') {
+    const r = db.prepare('SELECT * FROM links WHERE id=?').get(Number(m0[1]));
+    if (!r) return fail(res, 404, 'לא נמצא');
+    if (r.embed_type !== 'video' || !(/^https:\/\//.test(r.embed_src || '') || (process.env.ALLOW_PRIVATE_FETCH === '1' && /^http:/.test(r.embed_src || '')))) return fail(res, 400, 'לסרטון הזה אין קובץ וידאו להורדה — אפשר רק לפתוח במקור');
+    let up;
+    try { up = await openStream(r.embed_src, { timeout: 25000 }); } catch (e) { return fail(res, 502, 'המקור לא זמין: ' + e.message); }
+    const ct = String(up.res.headers['content-type'] || '');
+    if (up.res.statusCode !== 200 || !/video|octet-stream|mp4/i.test(ct)) { up.res.resume(); return fail(res, 502, 'קישור הקובץ פג תוקף — לחץ "רענן פרטים" ונסה שוב'); }
+    const base = (r.title || 'video').replace(/[\\/:*?"<>|\x00-\x1f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) || 'video';
+    res.writeHead(200, { ...SECURITY_HEADERS, 'Content-Type': ct.split(';')[0] || 'video/mp4', 'Cache-Control': 'no-store',
+      ...(up.res.headers['content-length'] ? { 'Content-Length': up.res.headers['content-length'] } : {}),
+      'Content-Disposition': `attachment; filename="video.mp4"; filename*=UTF-8''${encodeURIComponent(base)}.mp4` });
+    up.res.pipe(res);
+    req.on('close', () => up.req.destroy());
+    return;
+  }
+
+  // ---- lists: rename / merge / duplicates ----
+  if (p === '/api/lists/rename' && method === 'POST') {
+    const { field, from, to } = await readJson(req);
+    if (!['actors', 'studio'].includes(field) || !Array.isArray(from)) return fail(res, 400, 'בקשה לא תקינה');
+    return send(res, 200, { changed: renameNames(field, from, to) });
+  }
+  if (p === '/api/lists/duplicates' && method === 'GET') {
+    const field = url.searchParams.get('field') === 'studio' ? 'studio' : 'actors';
+    const counts = field === 'studio' ? db.prepare("SELECT studio, COUNT(*) n FROM links WHERE studio <> '' GROUP BY studio").all().map(r => [r.studio, r.n]) : countList('actors', 2000);
+    return send(res, 200, { groups: heuristicGroups(counts) });
+  }
+  if (p === '/api/ai/dedupe' && method === 'POST') {
+    const field = (await readJson(req)).field === 'studio' ? 'studio' : 'actors';
+    const counts = field === 'studio' ? db.prepare("SELECT studio, COUNT(*) n FROM links WHERE studio <> '' GROUP BY studio").all().map(r => [r.studio, r.n]) : countList('actors', 2000);
+    const groups = heuristicGroups(counts); const taken = new Set(groups.flatMap(g => g.names));
+    if (counts.length >= 2) {
+      try {
+        const out = await ai.run(DEDUPE_SYSTEM, counts.slice(0, 600).map(([n, c]) => `${n} (${c})`).join('\n'));
+        for (const g of sanitizeGroups(parseJsonLoose(out.text), counts.map(c => c[0]))) {
+          const hit = groups.find(x => x.names.some(n => g.names.includes(n)));   // overlaps a spelling group → widen it
+          if (hit) { const add = g.names.filter(n => !hit.names.includes(n)); if (add.length) { hit.names.push(...add); hit.source = 'ai'; } }
+          else if (!g.names.some(n => taken.has(n))) groups.push(g);
+        }
+      } catch (e) { return send(res, 200, { groups, aiError: e.message }); }
+    }
+    return send(res, 200, { groups });
+  }
+
+  // ---- AI free search + chat ----
+  if (p === '/api/ai/search' && method === 'POST') {
+    const q = String((await readJson(req)).q || '').trim();
+    if (!q) return fail(res, 400, 'מה לחפש?');
+    const lists = libraryLists();
+    try {
+      const out = await ai.run(SEARCH_SYSTEM, buildSearchPrompt(q, lists));
+      return send(res, 200, { filters: sanitizeSearch(parseJsonLoose(out.text), lists), used: out.used });
+    } catch (e) { return fail(res, e.status || 502, e.message); }
+  }
+  if (p === '/api/ai/chat' && method === 'POST') {
+    const msgs = (await readJson(req)).messages;
+    if (!Array.isArray(msgs) || !msgs.length) return fail(res, 400, 'אין שאלה');
+    const hist = msgs.slice(-10).map(m => `${m.role === 'assistant' ? 'עוזר' : 'משתמש'}: ${String(m.content || '').slice(0, 1500)}`).join('\n');
+    const ctx = buildLibraryContext(listLinks({}), metaCounts());
+    try {
+      const out = await ai.run(CHAT_SYSTEM, `נתוני הספרייה:\n${ctx}\n\nהשיחה:\n${hist}\n\nענה להודעה האחרונה של המשתמש.`);
+      return send(res, 200, { answer: out.text.trim().slice(0, 4000), used: out.used });
+    } catch (e) { return fail(res, e.status || 502, e.message); }
+  }
+
   if (p === '/api/meta' && method === 'GET') return send(res, 200, metaCounts());
   if (p === '/api/links' && method === 'GET') return send(res, 200, { links: listLinks(Object.fromEntries(url.searchParams)) });
 
@@ -468,6 +592,7 @@ async function handle(req, res) {
     if (method === 'GET') return send(res, 200, { link: toApi(row) });
     if (method === 'DELETE') {
       db.prepare('DELETE FROM links WHERE id=?').run(id);
+      db.prepare('DELETE FROM collection_items WHERE link_id=?').run(id);
       if (row.thumb_file) fs.rmSync(path.join(THUMBS, path.basename(row.thumb_file)), { force: true });
       return send(res, 200, { ok: true });
     }
@@ -504,7 +629,9 @@ async function handle(req, res) {
     const links = db.prepare('SELECT * FROM links ORDER BY created_at').all().map(toApi)
       .map(l => ({ ...l, thumbnail: l.thumbnail?.startsWith('/thumbs/') ? db.prepare('SELECT thumb_remote FROM links WHERE id=?').get(l.id).thumb_remote : l.thumbnail }));
     const stamp = new Date().toISOString().slice(0, 10);
-    return send(res, 200, { app: 'PandaVideosLinks', version: VERSION, exportedAt: now(), links },
+    const collections = db.prepare('SELECT * FROM collections ORDER BY position, id').all().map(c => ({ name: c.name,
+      urls: db.prepare('SELECT l.url FROM collection_items i JOIN links l ON l.id=i.link_id WHERE i.collection_id=?').all(c.id).map(r => r.url) }));
+    return send(res, 200, { app: 'PandaVideosLinks', version: VERSION, exportedAt: now(), links, collections },
       { 'Content-Disposition': `attachment; filename="pandavideoslinks-${stamp}.json"` });
   }
 
@@ -531,6 +658,17 @@ async function handle(req, res) {
         created_at: Number(l.createdAt) || now(),
       });
       added++;
+    }
+    for (const c of (Array.isArray(body.collections) ? body.collections : []).slice(0, 500)) {
+      const name = String(c.name || '').trim().slice(0, 60); if (!name) continue;
+      let col = db.prepare('SELECT id FROM collections WHERE name=?').get(name);
+      if (!col) col = { id: Number(db.prepare('INSERT INTO collections(name,position,created_at) VALUES(?,?,?)').run(name, now(), now()).lastInsertRowid) };
+      for (const u0 of (c.urls || []).slice(0, 20000)) {
+        const u = cleanUrl(u0); if (!u) continue;
+        const { detect, canonicalOf } = require('./lib/unfurl');
+        const l = db.prepare('SELECT id FROM links WHERE canonical=?').get(canonicalOf(u, detect(u)));
+        if (l) db.prepare('INSERT OR IGNORE INTO collection_items(collection_id,link_id,added_at) VALUES(?,?,?)').run(col.id, l.id, now());
+      }
     }
     return send(res, 200, { added, skipped });
   }

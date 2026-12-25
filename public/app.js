@@ -19,7 +19,8 @@
 
   const state = {
     links: [], meta: { categories: [], sources: [], actors: [], studios: [], total: 0 },
-    f: { q: '', source: '', category: '', actor: '', studio: '', fav: false, unwatched: false, sort: store.get('sort', 'new') },
+    f: { q: '', source: '', category: '', actor: '', studio: '', fav: false, unwatched: false, watched: false, minDur: 0, maxDur: 0, collection: 0, explain: '', seed: 1, sort: store.get('sort', 'new') },
+    collections: [], tab: 'videos',
     view: store.get('view', 'grid'), current: null, preview: null, setup: false, methods: { pattern: false, passkey: false },
   };
 
@@ -39,12 +40,22 @@
   }
 
   // ---------- API ----------
+  const OFFLINE = 'pl-offline';
   async function api(path, opts = {}) {
-    const res = await fetch(path, {
+    let res;
+    try {
+      res = await fetch(path, {
       method: opts.method || 'GET', credentials: 'same-origin',
       headers: opts.body !== undefined ? { 'Content-Type': 'application/json' } : {},
-      body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-    });
+      body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined, keepalive: !!opts.keepalive,
+      });
+    } catch (netErr) {          // no network: only inside an unlocked session, and only if offline mode is on
+      if ((opts.method || 'GET') === 'GET' && store.get('offline', false) && !$('#app').hidden && 'caches' in window) {
+        const hit = await caches.open(OFFLINE).then(c => c.match(path)).catch(() => null);
+        if (hit) { state.offlineNow = true; return hit.json(); }
+      }
+      throw new Error('אין חיבור לשרת');
+    }
     let data = {};
     try { data = await res.json(); } catch { /* empty */ }
     if (res.status === 401 && !path.startsWith('/api/login') && !path.startsWith('/api/password')) { showLock(); }
@@ -213,7 +224,8 @@
     lock.hidden = false; lock.classList.remove('unlocking');
     $('#app').hidden = true;
     document.querySelectorAll('dialog[open]').forEach(d => d.close());
-    $('#player').replaceChildren();
+    $('#player').replaceChildren(); $('#grid').replaceChildren(); $('#resumeGrid').replaceChildren(); $('#tonightPick').replaceChildren();
+    wipeOffline();
     if (!$('#feed').hidden) closeFeed();
     $('#pw2').hidden = !state.setup; $('#pw2').required = state.setup;
     $('#pw').autocomplete = state.setup ? 'new-password' : 'current-password';
@@ -277,8 +289,9 @@
     $('#pw').select();
   }
 
+  function wipeOffline() { try { if ('caches' in window) caches.delete(OFFLINE); } catch { /* ignore */ } state.offlineNow = false; }
   async function lockNow() {
-    try { await api('/api/logout', { method: 'POST' }); } catch { /* ignore */ }
+    try { await api('/api/logout', { method: 'POST', body: {}, keepalive: true }); } catch { /* ignore */ }
     try { const st = await api('/api/state'); state.methods = { pattern: st.pattern, passkey: st.passkey }; } catch { /* keep */ }
     showLock({ setup: false });
   }
@@ -307,9 +320,12 @@
   }
 
   async function reload() {
-    const [l, m] = await Promise.all([api('/api/links'), api('/api/meta')]);
-    state.links = l.links; state.meta = m;
-    renderFilters(); render();
+    state.offlineNow = false;
+    const [l, m, c] = await Promise.all([api('/api/links'), api('/api/meta'), api('/api/collections').catch(() => ({ collections: [] }))]);
+    state.links = l.links; state.meta = m; state.collections = c.collections || [];
+    renderFilters(); render(); renderTab();
+    if (state.offlineNow) toast('אין חיבור — מוצג העותק השמור במכשיר');
+    else saveOffline();
   }
 
   function renderFilters() {
@@ -335,20 +351,43 @@
     $('#actorList').replaceChildren(...actors.map(a => h('option', { value: a.actor })));
     $('#studioList').replaceChildren(...studios.map(a => h('option', { value: a.studio })));
     $('#sort').value = state.f.sort;
+    $('#fFav').setAttribute('aria-pressed', String(state.f.fav)); $('#fUnwatched').setAttribute('aria-pressed', String(state.f.unwatched));
+    renderActive();
     $('#count').textContent = state.meta.total ? `${state.meta.total} קישורים` : '';
   }
 
-  function setF(k, v) { state.f[k] = v; if (k === 'sort') store.set('sort', v); renderFilters(); render(); }
+  function renderActive() {
+    const f = state.f, chips = [];
+    const chip = (label, clear) => chips.push(h('button', { type: 'button', class: 'afchip', onclick: () => { clear(); renderFilters(); render(); } }, label, h('b', { text: ' ✕' })));
+    if (f.explain) chips.push(h('span', { class: 'afexplain', text: '✨ ' + f.explain }));
+    if (f.collection) { const c = state.collections.find(x => x.id === f.collection); chip('📁 ' + (c ? c.name : 'אוסף'), () => { f.collection = 0; }); }
+    if (f.watched) chip('✓ רק שנצפו', () => { f.watched = false; });
+    if (f.minDur) chip('לפחות ' + fmtDur(f.minDur), () => { f.minDur = 0; });
+    if (f.maxDur) chip('עד ' + fmtDur(f.maxDur), () => { f.maxDur = 0; });
+    if (f.actor) chip('🎭 ' + f.actor, () => { f.actor = ''; });
+    if (f.studio) chip('🎬 ' + f.studio, () => { f.studio = ''; });
+    const any = chips.length || f.q || f.source || f.category || f.fav || f.unwatched;
+    if (any) chips.push(h('button', { type: 'button', class: 'afchip clear', onclick: clearFilters }, 'נקה הכל'));
+    $('#activeFilters').hidden = !chips.length; $('#activeFilters').replaceChildren(...chips);
+  }
+  function clearFilters() {
+    Object.assign(state.f, { q: '', source: '', category: '', actor: '', studio: '', fav: false, unwatched: false, watched: false, minDur: 0, maxDur: 0, collection: 0, explain: '' });
+    $('#search').value = ''; renderFilters(); render();
+  }
+  function setF(k, v) { state.f[k] = v; if (k !== 'explain') state.f.explain = ''; if (k === 'sort') store.set('sort', v); renderFilters(); render(); }
 
   function filtered() {
     const f = state.f; const q = f.q.trim().toLowerCase();
     let arr = state.links.filter(l =>
       (!f.source || l.source === f.source) && (!f.category || l.category === f.category) &&
       (!f.actor || (l.actors || []).includes(f.actor)) && (!f.studio || l.studio === f.studio) &&
-      (!f.fav || l.favorite) && (!f.unwatched || !l.watched) &&
+      (!f.fav || l.favorite) && (!f.unwatched || !l.watched) && (!f.watched || l.watched) &&
+      (!f.collection || (l.collections || []).includes(f.collection)) &&
+      (!f.minDur || (l.duration && l.duration >= f.minDur)) && (!f.maxDur || (l.duration && l.duration <= f.maxDur)) &&
       (!q || [l.title, l.description, l.author, l.category, l.notes, l.url, l.siteName, l.studio, ...(l.tags || []), ...(l.actors || [])].some(s => s && s.toLowerCase().includes(q))));
     if (f.sort === 'old') arr = arr.slice().sort((a, b) => a.createdAt - b.createdAt);
     else if (f.sort === 'title') arr = arr.slice().sort((a, b) => (a.title || '').localeCompare(b.title || '', 'he'));
+    else if (f.sort === 'random') { const r = x => { let t = (x * 2654435761 + f.seed * 40503) >>> 0; t ^= t >>> 15; t = Math.imul(t, 2246822519) >>> 0; return t ^ (t >>> 13); }; arr = arr.slice().sort((a, b) => r(a.id) - r(b.id)); }
     else arr = arr.slice().sort((a, b) => b.createdAt - a.createdAt);
     return arr;
   }
@@ -361,12 +400,30 @@
     const box = h('span', { class: cls, style: { '--c': s.c } });
     const ph = h('span', { class: 'ph', text: s.ph });
     if (l.thumbnail) {
-      const img = h('img', { src: l.thumbnail, alt: '', loading: 'lazy', decoding: 'async', referrerpolicy: 'no-referrer' });
+      const img = h('img', { src: l.thumbnail, alt: '', loading: 'lazy', decoding: 'async', referrerpolicy: 'no-referrer', draggable: 'false' });
       img.addEventListener('error', () => img.replaceWith(ph));
       box.append(img);
+      revealable(box);
     } else box.append(ph);
     return box;
   }
+
+  // ---------- blur: hover reveals (desktop, CSS); long-press 250ms reveals (touch); moving the finger cancels ----------
+  let suppressClick = 0;
+  function revealable(el) {
+    let t = null, sx = 0, sy = 0, on = false;
+    const end = () => { clearTimeout(t); t = null; if (on) { on = false; el.classList.remove('reveal'); suppressClick = Date.now(); } };
+    el.addEventListener('pointerdown', e => {
+      if (e.pointerType === 'mouse' || !document.body.classList.contains('blur')) return;
+      sx = e.clientX; sy = e.clientY;
+      t = setTimeout(() => { on = true; el.classList.add('reveal'); try { navigator.vibrate?.(15); } catch { /* */ } }, 250);
+    });
+    el.addEventListener('pointermove', e => { if (t && !on && Math.hypot(e.clientX - sx, e.clientY - sy) > 10) { clearTimeout(t); t = null; } });
+    ['pointerup', 'pointercancel', 'pointerleave'].forEach(ev => el.addEventListener(ev, end));
+    el.addEventListener('contextmenu', e => e.preventDefault());
+  }
+  document.addEventListener('contextmenu', e => { if (e.target.tagName === 'IMG') e.preventDefault(); });
+  document.addEventListener('click', e => { if (Date.now() - suppressClick < 400) { e.preventDefault(); e.stopPropagation(); } }, true);
 
   function card(l) {
     const s = src(l.source);
@@ -377,6 +434,7 @@
       l.duration ? h('span', { class: 'dur', text: fmtDur(l.duration) }) : null,
       l.favorite ? h('span', { class: 'fav-mark', text: '★' }) : null,
       l.watched ? h('span', { class: 'seen-mark', text: '✓ נצפה' }) : null,
+      !l.watched && l.progress > 5 && l.duration ? h('span', { class: 'progress', style: { '--p': Math.min(100, l.progress / l.duration * 100).toFixed(1) + '%' } }) : null,
     ].filter(Boolean));
     return h('button', { class: 'card' + (l.watched ? ' watched' : ''), onclick: () => openDetail(l.id), 'aria-label': l.title || l.url },
       t,
@@ -408,10 +466,25 @@
   // ---------- filters wiring ----------
   let qT;
   $('#search').addEventListener('input', e => { clearTimeout(qT); qT = setTimeout(() => setF('q', e.target.value), 120); });
+  $('#searchForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    const q = $('#search').value.trim(); if (!q) return;
+    const b = $('#btnAISearch'); b.disabled = true; b.textContent = '…';
+    try {
+      const { filters: x, used } = await api('/api/ai/search', { method: 'POST', body: { q } });
+      Object.assign(state.f, { q: x.text || '', source: x.source, category: x.category, actor: x.actor, studio: x.studio, fav: x.fav, unwatched: x.unwatched,
+        watched: x.watched, minDur: x.minDuration, maxDur: x.maxDuration, explain: x.explain || q, seed: Date.now() % 100000 });
+      if (x.tags?.length && !x.text) state.f.q = x.tags[0];
+      if (x.sort) { state.f.sort = x.sort; }
+      $('#search').value = state.f.q; renderFilters(); render();
+      toast(`${filtered().length} תוצאות · ${used}`);
+    } catch (err) { toast(err.status === 400 || /מפתח|key/i.test(err.message) ? 'לחיפוש חכם צריך מפתח AI בהגדרות' : err.message, true); }
+    finally { b.disabled = false; b.textContent = '✨'; }
+  });
   $('#catFilter').addEventListener('change', e => setF('category', e.target.value));
   $('#actorFilter').addEventListener('change', e => setF('actor', e.target.value));
   $('#studioFilter').addEventListener('change', e => setF('studio', e.target.value));
-  $('#sort').addEventListener('change', e => setF('sort', e.target.value));
+  $('#sort').addEventListener('change', e => { state.f.seed = Date.now() % 100000; setF('sort', e.target.value); });
   for (const [id, key] of [['#fFav', 'fav'], ['#fUnwatched', 'unwatched']]) {
     $(id).addEventListener('click', e => { const v = !state.f[key]; e.currentTarget.setAttribute('aria-pressed', String(v)); setF(key, v); });
   }
@@ -499,6 +572,7 @@
       let cls = 'r169'; const style = {};
       if (e.ratio && /^\d+\/\d+$/.test(e.ratio)) { const [a, b] = e.ratio.split('/').map(Number); if (b > a) cls = 'r916'; else style.aspectRatio = `${a}/${b}`; }
       const v = h('video', { src: e.src, controls: true, playsinline: true, autoplay: true, class: cls, style, preload: 'metadata', poster: l.thumbnail || null });
+      trackProgress(v, l);
       v.addEventListener('error', async () => { // file link expired/blocked: get a fresh one once, else the platform's own player
         const cur = state.links.find(x => x.id === l.id);
         if (cur && !cur._retried) {
@@ -515,10 +589,24 @@
       return v;
     }
     const wrap = h('div', { class: 'noembed' });
-    if (l.thumbnail) wrap.append(h('img', { src: l.thumbnail, alt: '', referrerpolicy: 'no-referrer' }));
+    if (l.thumbnail) { const im = h('img', { src: l.thumbnail, alt: '', referrerpolicy: 'no-referrer', draggable: 'false' }); wrap.append(im); wrap.addEventListener('click', () => wrap.classList.toggle('reveal')); }
     else wrap.append(h('div', { class: 'ph-big', text: src(l.source).label }));
     wrap.append(h('div', { class: 'msg', text: 'המקור הזה לא מאפשר צפייה בתוך המערכת. לחץ "פתח במקור".' }));
     return wrap;
+  }
+
+  // ---------- resume where you left off (native video files) ----------
+  function trackProgress(v, l) {
+    let last = 0;
+    const save = t => { const cur = state.links.find(x => x.id === l.id); if (cur) { cur.progress = t; cur.lastViewed = Date.now(); }
+      api(`/api/links/${l.id}/progress`, { method: 'POST', body: { t }, keepalive: true }).catch(() => {}); };
+    v.addEventListener('loadedmetadata', () => {
+      const p = (state.links.find(x => x.id === l.id) || l).progress || 0;
+      if (p > 5 && v.duration && p < v.duration - 10) { v.currentTime = p; toast('ממשיך מ-' + fmtDur(p)); }
+    }, { once: true });
+    v.addEventListener('timeupdate', () => { if (v.currentTime > 5 && Math.abs(v.currentTime - last) >= 10) { last = v.currentTime; save(Math.floor(v.currentTime)); } });
+    v.addEventListener('pause', () => { if (v.currentTime > 5 && !v.ended) save(Math.floor(v.currentTime)); });
+    v.addEventListener('ended', () => save(0));
   }
 
   function openDetail(id) {
@@ -543,6 +631,10 @@
     $('#detailTitle').textContent = l.title || l.url;
     $('#detailDesc').textContent = l.description && l.description !== l.title ? l.description : '';
     $('#openSrc').href = l.url;
+    const dl = $('#dDownload'); dl.hidden = !(l.embed?.type === 'video');
+    if (!dl.hidden) { dl.href = `/api/links/${l.id}/download`; dl.setAttribute('download', ''); }
+    const inCols = (l.collections || []).length;
+    $('#dCol').textContent = inCols ? `📁 באוסף (${inCols})` : '📁 לאוסף'; $('#dCol').classList.toggle('on', !!inCols);
     $('#dFav').classList.toggle('on', l.favorite); $('#dFav').textContent = l.favorite ? '★ במועדפים' : '☆ מועדף';
     $('#dWatched').classList.toggle('on', l.watched); $('#dWatched').textContent = l.watched ? '✓ נצפה' : '◌ סמן כנצפה';
     const f = $('#editForm');
@@ -591,8 +683,8 @@
 
   // ================= VERTICAL FEED (one video per screen, swipe up/down) =================
   const feed = { list: [], io: null, active: -1, muted: store.get('feedMuted', false) };
-  function openFeed(startId) {
-    const list = filtered();                       // exactly the list the user is filtering right now
+  function openFeed(startId) { feedFrom(filtered(), startId); } // exactly the list the user is filtering right now
+  function feedFrom(list, startId) {
     if (!list.length) return;
     feed.list = list;
     const start = Math.max(0, list.findIndex(x => x.id === startId));
@@ -863,6 +955,290 @@
     } catch (err) { toast('ייבוא נכשל: ' + err.message, true); }
   });
 
+  // ================= TABS =================
+  function setTab(t) {
+    state.tab = t;
+    document.querySelectorAll('#tabs [data-tab]').forEach(b => b.setAttribute('aria-selected', String(b.dataset.tab === t)));
+    for (const [k, id] of [['videos', '#viewVideos'], ['collections', '#viewCollections'], ['tonight', '#viewTonight'], ['lists', '#viewLists']]) $(id).hidden = k !== t;
+    renderTab(); window.scrollTo({ top: 0 });
+  }
+  function renderTab() {
+    if (state.tab === 'collections') renderCollections();
+    else if (state.tab === 'tonight') renderTonight();
+    else if (state.tab === 'lists') renderNames();
+  }
+  document.querySelectorAll('#tabs [data-tab]').forEach(b => b.addEventListener('click', () => setTab(b.dataset.tab)));
+  function goVideos(patchF) { clearFilters(); Object.assign(state.f, patchF); renderFilters(); render(); setTab('videos'); }
+
+  // ================= COLLECTIONS =================
+  async function loadCollections() { state.collections = (await api('/api/collections')).collections; }
+  function renderCollections() {
+    const g = $('#colGrid');
+    $('#colEmpty').hidden = !!state.collections.length;
+    g.replaceChildren(...state.collections.map(c => {
+      const cover = h('span', { class: 'thumb' });
+      if (c.cover) { cover.append(h('img', { src: c.cover, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer', draggable: 'false' })); revealable(cover); }
+      else cover.append(h('span', { class: 'ph', text: '📁' }));
+      return h('div', { class: 'col-card' },
+        h('button', { type: 'button', class: 'col-open', onclick: () => goVideos({ collection: c.id }) }, cover,
+          h('span', { class: 'col-name', text: c.name }), h('span', { class: 'n', text: `${c.count} סרטונים` })),
+        h('div', { class: 'col-acts' },
+          h('button', { type: 'button', title: 'פיד מהאוסף', onclick: () => { goVideos({ collection: c.id }); const l = filtered()[0]; if (l) openFeed(l.id); } }, '⇅'),
+          h('button', { type: 'button', title: 'שינוי שם', onclick: async () => {
+            const name = prompt('שם חדש לאוסף:', c.name); if (!name?.trim()) return;
+            try { await api(`/api/collections/${c.id}`, { method: 'PATCH', body: { name } }); await loadCollections(); renderCollections(); } catch (e) { toast(e.message, true); } } }, '✎'),
+          h('button', { type: 'button', title: 'מחיקת האוסף', onclick: async () => {
+            if (!confirm(`למחוק את האוסף "${c.name}"?\nהסרטונים עצמם לא יימחקו.`)) return;
+            try { await api(`/api/collections/${c.id}`, { method: 'DELETE' }); await reload(); } catch (e) { toast(e.message, true); } } }, '🗑')));
+    }));
+  }
+  $('#btnNewCol').addEventListener('click', async () => {
+    const name = prompt('שם לאוסף החדש:'); if (!name?.trim()) return;
+    try { await api('/api/collections', { method: 'POST', body: { name } }); await loadCollections(); renderCollections(); toast('האוסף נוצר'); } catch (e) { toast(e.message, true); }
+  });
+  function renderColChecks() {
+    const l = state.current; if (!l) return;
+    $('#colChecks').replaceChildren(...(state.collections.length ? state.collections.map(c => {
+      const inp = h('input', { type: 'checkbox', checked: (l.collections || []).includes(c.id) });
+      inp.addEventListener('change', async () => {
+        try {
+          await api(`/api/collections/${c.id}/items`, { method: 'POST', body: { linkId: l.id, add: inp.checked } });
+          l.collections = inp.checked ? [...new Set([...(l.collections || []), c.id])] : (l.collections || []).filter(x => x !== c.id);
+          await loadCollections(); fillDetail(l, false); toast(inp.checked ? `נוסף ל"${c.name}"` : `הוסר מ"${c.name}"`);
+        } catch (e) { inp.checked = !inp.checked; toast(e.message, true); }
+      });
+      return h('li', {}, h('label', {}, inp, h('span', { text: c.name }), h('small', { text: String(c.count) })));
+    }) : [h('li', { class: 'muted', text: 'אין עדיין אוספים — צור אחד למטה' })]));
+  }
+  $('#dCol').addEventListener('click', () => { renderColChecks(); $('#colDlg').showModal(); });
+  $('#colNewForm').addEventListener('submit', async e => {
+    e.preventDefault(); const f = e.currentTarget; const name = f.elements.name.value.trim(); const l = state.current;
+    if (!name || !l) return;
+    try {
+      const { collection } = await api('/api/collections', { method: 'POST', body: { name } });
+      await api(`/api/collections/${collection.id}/items`, { method: 'POST', body: { linkId: l.id } });
+      l.collections = [...(l.collections || []), collection.id]; f.reset();
+      await loadCollections(); renderColChecks(); fillDetail(l, false); toast(`נוסף ל"${name}"`);
+    } catch (err) { toast(err.message, true); }
+  });
+
+  // ================= TONIGHT (pick by mood) =================
+  const DAY = 86400000;
+  const MOODS = [
+    { k: 'short', label: '⚡ משהו קצר', hint: 'עד 5 דקות', f: l => l.duration && l.duration <= 300 },
+    { k: 'long', label: '🍿 משהו ארוך', hint: '20 דקות ומעלה', f: l => l.duration >= 1200 },
+    { k: 'new', label: '🆕 לא ראיתי', hint: 'עוד לא נצפו', f: l => !l.watched },
+    { k: 'fav', label: '★ מהמועדפים', hint: 'בטוח טוב', f: l => l.favorite },
+    { k: 'old', label: '🕰️ נשכח', hint: 'נשמר לפני חודש+, לא נצפה', f: l => !l.watched && Date.now() - l.createdAt > 30 * DAY },
+    { k: 'any', label: '🎲 הפתעה', hint: 'כל הספרייה', f: () => true },
+  ];
+  let mood = null, lastPick = 0;
+  function renderTonight() {
+    $('#moods').replaceChildren(...MOODS.map(m => {
+      const n = state.links.filter(m.f).length;
+      return h('button', { type: 'button', class: 'mood' + (mood === m.k ? ' on' : ''), disabled: !n, onclick: () => { mood = m.k; pickTonight(); renderTonight(); } },
+        h('b', { text: m.label }), h('small', { text: `${m.hint} · ${n}` }));
+    }));
+    const res = state.links.filter(l => !l.watched && l.progress > 5).sort((a, b) => (b.lastViewed || 0) - (a.lastViewed || 0)).slice(0, 12);
+    $('#resumeTitle').hidden = !res.length; $('#resumeGrid').replaceChildren(...res.map(card));
+  }
+  function pickTonight() {
+    const m = MOODS.find(x => x.k === mood); if (!m) return;
+    const pool = state.links.filter(m.f); if (!pool.length) return;
+    let l = pool[Math.floor(Math.random() * pool.length)];
+    if (pool.length > 1 && l.id === lastPick) l = pool[(pool.indexOf(l) + 1) % pool.length];
+    lastPick = l.id;
+    const t = thumbEl(l, 'thumb big');
+    $('#tonightPick').replaceChildren(h('div', { class: 'pick' }, t,
+      h('div', { class: 'pick-body' },
+        h('h3', { text: l.title || l.url }),
+        h('p', { class: 'muted', text: [src(l.source).label, l.duration ? fmtDur(l.duration) : '', l.category, (l.actors || []).slice(0, 2).join(', ')].filter(Boolean).join(' · ') }),
+        h('div', { class: 'row-btns' },
+          h('button', { type: 'button', class: 'btn primary', onclick: () => openDetail(l.id) }, '▶ צפה עכשיו'),
+          h('button', { type: 'button', class: 'btn', onclick: () => pickTonight() }, '🎲 עוד אחד'),
+          h('button', { type: 'button', class: 'btn', onclick: () => { const ids = new Set(pool.map(x => x.id)); goVideos({}); feedFrom(state.links.filter(x => ids.has(x.id)), l.id); } }, '⇅ פיד של כל המצב')))));
+  }
+
+  // ================= LISTS (actors / studios, rename & merge) =================
+  let listField = 'actors'; const sel = new Set();
+  function names() { return listField === 'studio' ? (state.meta.studios || []).map(x => [x.studio, x.n]) : (state.meta.actors || []).map(x => [x.actor, x.n]); }
+  function renderNames() {
+    document.querySelectorAll('#listSeg [data-field]').forEach(b => b.setAttribute('aria-selected', String(b.dataset.field === listField)));
+    const q = $('#listSearch').value.trim().toLowerCase();
+    const arr = names().filter(([n]) => !q || n.toLowerCase().includes(q));
+    $('#nameList').replaceChildren(...(arr.length ? arr.map(([n, c]) => {
+      const cb = h('input', { type: 'checkbox', checked: sel.has(n), 'aria-label': 'סימון ' + n });
+      cb.addEventListener('change', () => { cb.checked ? sel.add(n) : sel.delete(n); $('#btnMergeSel').hidden = sel.size < 2; });
+      return h('li', {}, cb,
+        h('button', { type: 'button', class: 'nm', onclick: () => goVideos(listField === 'studio' ? { studio: n } : { actor: n }) }, h('span', { text: n }), h('small', { text: String(c) })),
+        h('button', { type: 'button', class: 'mini', title: 'שינוי שם בכל הספרייה', onclick: () => renameTo([n], prompt(`שם חדש במקום "${n}" (בכל הסרטונים):`, n)) }, '✎'));
+    }) : [h('li', { class: 'muted', text: listField === 'studio' ? 'אין עדיין חברות הפקה' : 'אין עדיין שחקנים' })]));
+    $('#btnMergeSel').hidden = sel.size < 2;
+  }
+  async function renameTo(from, to) {
+    if (to == null) return; to = to.trim();
+    if (!to && !confirm(`להסיר את "${from.join('", "')}" מכל הסרטונים?`)) return;
+    try {
+      const { changed } = await api('/api/lists/rename', { method: 'POST', body: { field: listField, from, to } });
+      from.forEach(x => sel.delete(x)); toast(`עודכנו ${changed} סרטונים`);
+      await reload(); $('#dupeBox').replaceChildren(); renderNames();
+    } catch (e) { toast(e.message, true); }
+  }
+  document.querySelectorAll('#listSeg [data-field]').forEach(b => b.addEventListener('click', () => { listField = b.dataset.field; sel.clear(); $('#dupeBox').replaceChildren(); renderNames(); }));
+  $('#listSearch').addEventListener('input', renderNames);
+  $('#btnMergeSel').addEventListener('click', () => {
+    const from = [...sel]; const counts = Object.fromEntries(names());
+    const keep = from.slice().sort((a, b) => (counts[b] || 0) - (counts[a] || 0))[0];
+    renameTo(from, prompt(`לאחד ${from.length} שמות לשם אחד:\n${from.join(' · ')}\n\nהשם שיישאר:`, keep));
+  });
+  function showGroups(groups, note) {
+    const box = $('#dupeBox');
+    if (!groups.length) { box.replaceChildren(h('p', { class: 'muted', text: note || 'לא נמצאו כפילויות 👌' })); return; }
+    box.replaceChildren(h('p', { class: 'muted', text: `נמצאו ${groups.length} קבוצות. בחר את השם שיישאר ולחץ "אחד".` + (note ? ' ' + note : '') }),
+      ...groups.map(g => {
+        const s = h('select', {}, ...g.names.map(n => h('option', { value: n, selected: n === g.keep }, n)));
+        return h('div', { class: 'dupe' + (g.source === 'ai' ? ' ai' : '') },
+          h('span', { class: 'dn', text: (g.source === 'ai' ? '✨ ' : '') + g.names.join(' · ') }), s,
+          h('button', { type: 'button', class: 'btn primary', onclick: () => renameTo(g.names, s.value) }, 'אחד'));
+      }));
+  }
+  $('#btnDupes').addEventListener('click', async () => {
+    try { const { groups } = await api(`/api/lists/duplicates?field=${listField}`); showGroups(groups); } catch (e) { toast(e.message, true); }
+  });
+  $('#btnDupesAI').addEventListener('click', async e => {
+    const b = e.currentTarget; b.disabled = true; b.textContent = '✨ בודק…';
+    try { const r = await api('/api/ai/dedupe', { method: 'POST', body: { field: listField } }); showGroups(r.groups, r.aiError ? '(AI לא זמין: ' + r.aiError + ')' : ''); }
+    catch (err) { toast(err.message, true); }
+    finally { b.disabled = false; b.textContent = '✨ כפילויות עם AI'; }
+  });
+
+  // ================= CHAT WITH THE LIBRARY =================
+  const chat = [];
+  const SUGS = ['כמה סרטונים לא ראיתי?', 'מה השחקנים שהכי מופיעים אצלי?', 'תמליץ לי על 3 סרטונים קצרים', 'מה שמרתי השבוע?'];
+  function renderChat() {
+    const log = $('#chatLog');
+    log.replaceChildren(...(chat.length ? chat : [{ role: 'assistant', content: 'שאל אותי כל דבר על הספרייה שלך — אני רואה רק את הפרטים השמורים (כותרות, שחקנים, קטגוריות), לא את הסרטונים עצמם.' }]).map(m => {
+      const el = h('div', { class: 'msg ' + (m.role === 'user' ? 'me' : 'bot') });
+      String(m.content).split(/(\[#\d+\])/).forEach(part => {
+        const mm = part.match(/^\[#(\d+)\]$/);
+        const l = mm && state.links.find(x => x.id === Number(mm[1]));
+        el.append(l ? h('button', { type: 'button', class: 'ref', onclick: () => { $('#chatDlg').close(); openDetail(l.id); } }, '▶ ' + (l.title || '#' + l.id).slice(0, 50)) : document.createTextNode(part));
+      });
+      return el;
+    }));
+    $('#chatSugs').replaceChildren(...(chat.length ? [] : SUGS.map(q => h('button', { type: 'button', class: 'chip', onclick: () => askChat(q) }, q))));
+    log.scrollTop = log.scrollHeight;
+  }
+  async function askChat(q) {
+    chat.push({ role: 'user', content: q }); chat.push({ role: 'assistant', content: '…' }); renderChat();
+    try { const { answer } = await api('/api/ai/chat', { method: 'POST', body: { messages: chat.slice(0, -1) } }); chat[chat.length - 1].content = answer; }
+    catch (e) { chat[chat.length - 1].content = /מפתח|key/i.test(e.message) ? 'כדי לשוחח צריך להוסיף מפתח AI בהגדרות.' : 'שגיאה: ' + e.message; }
+    renderChat();
+  }
+  $('#btnChat').addEventListener('click', () => { renderChat(); $('#chatDlg').showModal(); setTimeout(() => $('#chatForm').elements.q.focus(), 50); });
+  $('#chatForm').addEventListener('submit', e => { e.preventDefault(); const i = e.currentTarget.elements.q; const q = i.value.trim(); if (!q) return; i.value = ''; askChat(q); });
+
+  // ================= PRIVACY =================
+  const prefs = {
+    get blur() { return store.get('blur', true); }, get disguise() { return store.get('disguise', ''); },
+    get panic() { return store.get('panic', true); }, get shake() { return store.get('shake', false); },
+    get panicMode() { return store.get('panicMode', 'lock'); }, get leave() { return store.get('leave', false); }, get offline() { return store.get('offline', false); },
+  };
+  const svgIcon = body => 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">${body}</svg>`);
+  const DISGUISES = {
+    doc: { title: 'מסמך ללא שם', icon: svgIcon('<path d="M14 4h26l12 12v42a2 2 0 0 1-2 2H14a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z" fill="#4285f4"/><path d="M40 4v12h12z" fill="#a1c2fa"/><rect x="20" y="28" width="24" height="4" fill="#fff"/><rect x="20" y="36" width="24" height="4" fill="#fff"/><rect x="20" y="44" width="16" height="4" fill="#fff"/>') },
+    weather: { title: 'מזג האוויר', icon: svgIcon('<circle cx="26" cy="24" r="12" fill="#fbbc04"/><path d="M20 52h28a10 10 0 0 0 0-20 14 14 0 0 0-27 4 8 8 0 0 0-1 16z" fill="#e8eaed"/>') },
+    calc: { title: 'מחשבון', icon: svgIcon('<rect x="12" y="4" width="40" height="56" rx="6" fill="#5f6368"/><rect x="18" y="10" width="28" height="12" rx="2" fill="#e8f0fe"/><g fill="#fff"><circle cx="22" cy="32" r="3"/><circle cx="32" cy="32" r="3"/><circle cx="42" cy="32" r="3"/><circle cx="22" cy="42" r="3"/><circle cx="32" cy="42" r="3"/><circle cx="22" cy="52" r="3"/><circle cx="32" cy="52" r="3"/></g><rect x="39" y="39" width="6" height="16" rx="3" fill="#8ab4f8"/>') },
+  };
+  function applyPrivacy() {
+    document.body.classList.toggle('blur', prefs.blur);
+    const d = DISGUISES[prefs.disguise];
+    document.title = d ? d.title : 'PandaVideosLinks';
+    $('#favicon').href = d ? d.icon : '/icon.svg';
+    document.querySelector('link[rel="apple-touch-icon"]')?.setAttribute('href', d ? d.icon : '/icon-192.png');
+  }
+  // keep the disguised title even if something else changes it
+  new MutationObserver(() => { const d = DISGUISES[prefs.disguise]; if (d && document.title !== d.title) document.title = d.title; }).observe(document.querySelector('title'), { childList: true });
+
+  function saveOffline() {
+    if (!prefs.offline || !('caches' in window)) return;
+    caches.open(OFFLINE).then(async c => {
+      await c.put('/api/links', new Response(JSON.stringify({ links: state.links }), { headers: { 'Content-Type': 'application/json' } }));
+      await c.put('/api/meta', new Response(JSON.stringify(state.meta), { headers: { 'Content-Type': 'application/json' } }));
+      await c.put('/api/collections', new Response(JSON.stringify({ collections: state.collections }), { headers: { 'Content-Type': 'application/json' } }));
+      const thumbs = state.links.map(l => l.thumbnail).filter(u => u && u.startsWith('/thumbs/')).slice(0, 400);
+      for (const u of thumbs) if (!(await c.match(u))) { try { const r = await fetch(u, { credentials: 'same-origin' }); if (r.ok) await c.put(u, r); } catch { break; } }
+    }).catch(() => {});
+  }
+
+  // ---- panic ----
+  let panicking = false;
+  async function panic() {
+    if (panicking) return; panicking = true;
+    $('#panicCover').hidden = false;                       // hide the screen at once
+    document.querySelectorAll('video').forEach(v => { try { v.pause(); v.removeAttribute('src'); v.load(); } catch { /* */ } });
+    $('#player').replaceChildren(); $('#feedScroll')?.replaceChildren();
+    wipeOffline();
+    const out = fetch('/api/logout', { method: 'POST', credentials: 'same-origin', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: '{}' }).catch(() => {});
+    if (prefs.panicMode === 'google') { history.replaceState(null, '', '/'); location.replace('https://www.google.com/'); return; }
+    await Promise.race([out, new Promise(r => setTimeout(r, 400))]);
+    try { const st = await api('/api/state'); state.methods = { pattern: st.pattern, passkey: st.passkey }; } catch { /* keep */ }
+    showLock({ setup: false }); $('#panicCover').hidden = true; panicking = false;
+  }
+  let lastLogoTap = 0;
+  $('#logo').addEventListener('click', () => { const n = Date.now(); if (prefs.panic && n - lastLogoTap < 400) panic(); lastLogoTap = n; });
+  $('#logo').addEventListener('dblclick', e => e.preventDefault());
+  let lastEsc = 0;
+  addEventListener('keydown', e => {
+    if (e.key !== 'Escape' || !prefs.panic || $('#app').hidden) return;
+    const n = Date.now(); if (n - lastEsc < 600) { lastEsc = 0; panic(); } else lastEsc = n;
+  }, true);
+  // shake: 3 strong movements with direction changes within 1 second (opt-in)
+  const shakes = []; let lastSign = 0;
+  function onMotion(e) {
+    if (!prefs.panic || !prefs.shake || $('#app').hidden) return;
+    const a = e.acceleration && e.acceleration.x != null ? e.acceleration : e.accelerationIncludingGravity; if (!a) return;
+    const g = e.acceleration && e.acceleration.x != null ? 0 : 9.8;
+    const mag = Math.hypot(a.x || 0, a.y || 0, a.z || 0) - g;
+    const axis = Math.abs(a.x || 0) > Math.abs(a.y || 0) ? a.x : a.y; const sign = Math.sign(axis || 0);
+    if (mag > 14 && sign && sign !== lastSign) {
+      lastSign = sign; const n = Date.now(); shakes.push(n);
+      while (shakes.length && n - shakes[0] > 1000) shakes.shift();
+      if (shakes.length >= 3) { shakes.length = 0; panic(); }
+    }
+  }
+  addEventListener('devicemotion', onMotion);
+  // lock when leaving to another app / tab (opt-in)
+  document.addEventListener('visibilitychange', () => { if (document.hidden && prefs.leave && !$('#app').hidden) lockNow(); });
+  addEventListener('pagehide', () => { if (prefs.leave && !$('#app').hidden) fetch('/api/logout', { method: 'POST', keepalive: true, credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}' }).catch(() => {}); });
+
+  // ---- privacy settings UI ----
+  function fillPrivacy() {
+    $('#optBlur').checked = prefs.blur; $('#optDisguise').value = prefs.disguise; $('#optPanic').checked = prefs.panic;
+    $('#optShake').checked = prefs.shake; $('#optPanicMode').value = prefs.panicMode; $('#optLeave').checked = prefs.leave; $('#optOffline').checked = prefs.offline;
+    $('#optShake').disabled = !prefs.panic || !('DeviceMotionEvent' in window);
+  }
+  $('#btnSettings').addEventListener('click', fillPrivacy);
+  $('#optBlur').addEventListener('change', e => { store.set('blur', e.target.checked); applyPrivacy(); });
+  $('#optDisguise').addEventListener('change', e => { store.set('disguise', e.target.value); applyPrivacy(); toast('הלשונית עודכנה'); });
+  $('#optPanic').addEventListener('change', e => { store.set('panic', e.target.checked); fillPrivacy(); });
+  $('#optPanicMode').addEventListener('change', e => store.set('panicMode', e.target.value));
+  $('#optLeave').addEventListener('change', e => store.set('leave', e.target.checked));
+  $('#optShake').addEventListener('change', async e => {
+    const on = e.target.checked;
+    if (on && typeof DeviceMotionEvent !== 'undefined' && typeof DeviceMotionEvent.requestPermission === 'function') {
+      try { if (await DeviceMotionEvent.requestPermission() !== 'granted') { e.target.checked = false; return toast('לא התקבלה הרשאה לחיישן התנועה', true); } }
+      catch { e.target.checked = false; return toast('לא התקבלה הרשאה לחיישן התנועה', true); }
+    }
+    store.set('shake', on); toast(on ? 'ניעור פעיל — נער 3 פעמים מהר' : 'ניעור כבוי');
+  });
+  $('#optOffline').addEventListener('change', e => { store.set('offline', e.target.checked); if (e.target.checked) { saveOffline(); toast('עותק נשמר במכשיר · יימחק בנעילה'); } else { wipeOffline(); toast('העותק נמחק מהמכשיר'); } });
+  $('#btnPanicTest').addEventListener('click', () => {
+    if (!confirm(prefs.panicMode === 'google' ? 'הבדיקה תנעל עכשיו ותעבור לגוגל. להמשיך?' : 'הבדיקה תנעל עכשיו את המערכת. להמשיך?')) return;
+    $('#settings').close(); panic();
+  });
+  applyPrivacy();
+
   // ================= BOOT =================
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
   (async () => {
@@ -872,6 +1248,6 @@
       state.methods = { pattern: !!s.pattern, passkey: !!s.passkey };
       if (s.authed) { $('#lock').hidden = true; await enterApp(); }
       else showLock({ setup: s.setup });
-    } catch { showLock({ setup: false }); }
+    } catch { showLock({ setup: false }); $('#lockSub').textContent = 'אין חיבור לשרת — נסה שוב כשיש אינטרנט'; }
   })();
 })();

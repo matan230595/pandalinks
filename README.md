@@ -5,6 +5,9 @@
 ספרייה פרטית לניהול קישורי סרטונים — X, אינסטגרם, יוטיוב, טיקטוק, Vimeo, פייסבוק וכל אתר.
 Hebrew RTL, mobile-first, black/red neon UI. Runs at `p-links.panda-il.com`.
 
+## New in 1.3
+Tabs (videos / collections / tonight-by-mood / lists), AI free-text search → real filters, chat about the library, duplicate-name finder (heuristic + AI) with library-wide rename/merge, resume playback, download-to-device (streamed, never written to server disk), thumbnails blurred by default (hover / long-press reveal), panic (double-tap logo, Esc×2, opt-in shake → lock or lock+Google with history replaced), tab disguise, lock on leaving the app, opt-in offline copy wiped on every lock.
+
 ## Stack
 - Node.js ≥ 22.13, **zero npm dependencies** (built-in `node:sqlite`, `node:http`)
 - SQLite at `$DATA_DIR/app.db`, local thumbnail cache at `$DATA_DIR/thumbs/`

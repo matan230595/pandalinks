@@ -7,7 +7,7 @@
 <meta name="robots" content="noindex, nofollow">
 <title>PandaVideosLinks</title>
 <link rel="manifest" href="/manifest.webmanifest">
-<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="icon" id="favicon" href="/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/icon-192.png">
 <link rel="stylesheet" href="/style.css">
 <script src="/app.js" defer></script>
@@ -44,15 +44,24 @@
 <!-- ============ APP ============ -->
 <div id="app" class="app" hidden>
   <header class="top">
-    <div class="brand small"><span class="brand-mark">▶</span><span>PANDA<b>LINKS</b></span></div>
+    <div class="brand small" id="logo" title="הקשה כפולה = פאניקה"><span class="brand-mark">▶</span><span>PANDA<b>LINKS</b></span></div>
     <span class="count" id="count"></span>
     <div class="top-actions">
+      <button class="icon-btn" id="btnChat" title="שיחה עם הספרייה" aria-label="שיחה עם הספרייה">💬</button>
       <button class="icon-btn" id="btnView" title="תצוגה" aria-label="החלפת תצוגה">▦</button>
       <button class="icon-btn" id="btnSettings" title="הגדרות" aria-label="הגדרות">⚙</button>
       <button class="icon-btn" id="btnLock" title="נעילה" aria-label="נעילה">🔒</button>
     </div>
   </header>
 
+  <nav class="tabs" id="tabs" role="tablist">
+    <button role="tab" data-tab="videos" aria-selected="true">🎞️ סרטונים</button>
+    <button role="tab" data-tab="collections" aria-selected="false">📁 אוספים</button>
+    <button role="tab" data-tab="tonight" aria-selected="false">🌙 הערב</button>
+    <button role="tab" data-tab="lists" aria-selected="false">🎭 רשימות</button>
+  </nav>
+
+  <div id="viewVideos" class="view">
   <section class="adder">
     <form id="addForm" class="add-row">
       <input id="addUrl" type="url" inputmode="url" placeholder="הדבק כאן קישור לסרטון — X, אינסטגרם, יוטיוב, טיקטוק או כל אתר" aria-label="קישור">
@@ -62,7 +71,11 @@
   </section>
 
   <section class="filters">
-    <input id="search" type="search" placeholder="חיפוש בכותרת, תגיות, הערות…" aria-label="חיפוש">
+    <form class="search-row" id="searchForm">
+      <input id="search" type="search" placeholder="חיפוש… או כתוב בחופשיות: ״משהו קצר שעוד לא ראיתי״" aria-label="חיפוש">
+      <button class="btn ai-btn" type="submit" id="btnAISearch" title="חיפוש חכם עם AI — הופך משפט חופשי לסינון">✨</button>
+    </form>
+    <div class="active-filters" id="activeFilters" hidden></div>
     <div class="chips" id="sourceChips" role="tablist"></div>
     <div class="filter-row">
       <select id="catFilter" aria-label="קטגוריה"><option value="">כל הקטגוריות</option></select>
@@ -72,6 +85,7 @@
         <option value="new">החדשים קודם</option>
         <option value="old">הישנים קודם</option>
         <option value="title">לפי שם</option>
+        <option value="random">אקראי</option>
       </select>
       <button class="toggle" id="fFav" aria-pressed="false">★ מועדפים</button>
       <button class="toggle" id="fUnwatched" aria-pressed="false">◌ לא נצפו</button>
@@ -80,6 +94,39 @@
 
   <main id="grid" class="grid" aria-live="polite"></main>
   <p id="empty" class="empty" hidden></p>
+  </div>
+
+  <div id="viewCollections" class="view" hidden>
+    <div class="view-head"><h2>האוספים שלי</h2><button class="btn primary" id="btnNewCol" type="button">+ אוסף חדש</button></div>
+    <div class="col-grid" id="colGrid"></div>
+    <p class="empty" id="colEmpty" hidden>עוד אין אוספים. צור אוסף, ואז בכל סרטון לחץ "📁 לאוסף".</p>
+  </div>
+
+  <div id="viewTonight" class="view" hidden>
+    <div class="view-head"><h2>מה רואים הערב?</h2></div>
+    <div class="moods" id="moods"></div>
+    <div id="tonightPick" class="tonight-pick"></div>
+    <h3 class="sec-title" id="resumeTitle" hidden>▶ להמשיך מאיפה שהפסקת</h3>
+    <div class="grid" id="resumeGrid"></div>
+  </div>
+
+  <div id="viewLists" class="view" hidden>
+    <div class="view-head">
+      <h2>רשימות</h2>
+      <div class="seg" id="listSeg" role="tablist">
+        <button role="tab" data-field="actors" aria-selected="true">🎭 שחקנים</button>
+        <button role="tab" data-field="studio" aria-selected="false">🎬 חברות הפקה</button>
+      </div>
+    </div>
+    <div class="row-btns">
+      <button class="btn" id="btnDupes" type="button">🔍 מצא כפילויות כתיב</button>
+      <button class="btn ai-btn" id="btnDupesAI" type="button">✨ כפילויות עם AI</button>
+      <button class="btn primary" id="btnMergeSel" type="button" hidden>אחד את המסומנים</button>
+    </div>
+    <div id="dupeBox" class="dupe-box"></div>
+    <input id="listSearch" type="search" placeholder="חיפוש ברשימה…" aria-label="חיפוש ברשימה">
+    <ul class="name-list" id="nameList"></ul>
+  </div>
 </div>
 
 <!-- ============ PLAYER / DETAILS ============ -->
@@ -98,6 +145,8 @@
         <button class="btn" id="dWatched">✓ נצפה</button>
         <button class="btn" id="dRefresh">⟳ רענן פרטים</button>
         <button class="btn" id="dFeed" title="גלילה במסך מלא בין הסרטונים ברשימה הנוכחית">⇅ פיד</button>
+        <button class="btn" id="dCol">📁 לאוסף</button>
+        <a class="btn" id="dDownload" hidden title="שמירת עותק במכשיר — עובר דרך השרת בלי להישמר בו">⬇ הורד</a>
       </div>
       <form id="editForm" class="edit">
         <button class="btn ai-btn" type="button" id="dAI">✨ השלם עם AI</button>
@@ -145,13 +194,41 @@
       <a class="btn" href="/api/export" download>ייצוא ל-JSON</a>
       <label class="btn">ייבוא מ-JSON<input type="file" id="importFile" accept="application/json,.json" hidden></label>
     </div>
-    <h3>נעילה אוטומטית</h3>
+    <h3>נעילה</h3>
+    <label class="field">נעילה אוטומטית אחרי חוסר פעילות
     <select id="idleSel" aria-label="נעילה אוטומטית">
+      <option value="1">אחרי דקה</option>
       <option value="5">אחרי 5 דקות</option>
       <option value="15">אחרי 15 דקות</option>
       <option value="60">אחרי שעה</option>
       <option value="0">אף פעם</option>
-    </select>
+    </select></label>
+    <label class="switch"><input type="checkbox" id="optLeave"><span>נעילה מיידית כשעוברים לאפליקציה אחרת או ללשונית אחרת</span></label>
+    <p class="muted">קוד מהיר = התבנית (למעלה ב"כניסה מהירה"). Face ID / טביעת אצבע — גם שם.</p>
+
+    <h3>פרטיות</h3>
+    <label class="switch"><input type="checkbox" id="optBlur"><span>טשטוש תמונות (מומלץ). מחשב: מעבר עכבר חושף. טלפון: לחיצה ארוכה חושפת</span></label>
+    <label class="field">הסוואת לשונית (שם וסמל בדפדפן)
+    <select id="optDisguise">
+      <option value="">ללא — PandaVideosLinks</option>
+      <option value="doc">מסמך ללא שם</option>
+      <option value="weather">מזג האוויר</option>
+      <option value="calc">מחשבון</option>
+    </select></label>
+
+    <h3>כפתור פאניקה</h3>
+    <p class="muted">הקשה כפולה על הלוגו · במחשב: Esc פעמיים מהר · בטלפון: ניעור (אם מופעל)</p>
+    <label class="switch"><input type="checkbox" id="optPanic"><span>פאניקה פעילה</span></label>
+    <label class="switch"><input type="checkbox" id="optShake"><span>ניעור הטלפון (3 תנועות בפחות משנייה)</span></label>
+    <label class="field">מה קורה בפאניקה
+    <select id="optPanicMode">
+      <option value="lock">נעילה מיידית</option>
+      <option value="google">נעילה + מעבר לגוגל (בלי להשאיר היסטוריה)</option>
+    </select></label>
+    <div class="row-btns"><button class="btn danger" id="btnPanicTest" type="button">בדיקת כפתור הפאניקה</button></div>
+
+    <h3>מצב לא-מקוון</h3>
+    <label class="switch"><input type="checkbox" id="optOffline"><span>שמור עותק של הרשימה במכשיר לצפייה בלי אינטרנט. נמחק אוטומטית בכל נעילה</span></label>
     <p class="muted" id="ver"></p>
   </div>
 </dialog>
@@ -177,6 +254,28 @@
   <div class="feed-count" id="feedCount"></div>
 </div>
 
+<!-- ============ ADD TO COLLECTION ============ -->
+<dialog id="colDlg" class="sheet narrow">
+  <div class="sheet-inner pad">
+    <button class="close" data-close aria-label="סגירה">✕</button>
+    <h2>הוספה לאוסף</h2>
+    <ul class="col-checks" id="colChecks"></ul>
+    <form id="colNewForm" class="add-row"><input name="name" maxlength="60" placeholder="שם לאוסף חדש"><button class="btn primary" type="submit">צור והוסף</button></form>
+  </div>
+</dialog>
+
+<!-- ============ CHAT ============ -->
+<dialog id="chatDlg" class="sheet narrow chat">
+  <div class="sheet-inner pad">
+    <button class="close" data-close aria-label="סגירה">✕</button>
+    <h2>💬 שיחה עם הספרייה</h2>
+    <div class="chat-log" id="chatLog"></div>
+    <div class="chat-sugs" id="chatSugs"></div>
+    <form id="chatForm" class="add-row"><input name="q" autocomplete="off" placeholder="שאל משהו על הספרייה שלך…" required><button class="btn primary" type="submit">שלח</button></form>
+  </div>
+</dialog>
+
+<div id="panicCover" class="panic-cover" hidden></div>
 <datalist id="catList"></datalist>
 <datalist id="actorList"></datalist>
 <datalist id="studioList"></datalist>
