@@ -46,3 +46,13 @@ test('yt-dlp format picker: progressive https mp4 with audio, up to 1080p', () =
   assert.equal(f.url, 'https://a/720.mp4');
   assert.equal(pickMp4({ formats: [] }), null);
 });
+
+test('openStream refuses private / metadata IP literals and private hostnames', async () => {
+  const saved = process.env.ALLOW_PRIVATE_FETCH; delete process.env.ALLOW_PRIVATE_FETCH;
+  const { openStream } = require('../lib/safefetch');
+  try {
+    for (const u of ['https://127.0.0.1/x', 'http://169.254.169.254/latest/', 'https://[::1]/x', 'https://10.0.0.5/v.mp4', 'https://localhost/x', 'ftp://example.com/x']) {
+      await assert.rejects(openStream(u, { timeout: 3000 }), /blocked|bad protocol/, u);
+    }
+  } finally { if (saved !== undefined) process.env.ALLOW_PRIVATE_FETCH = saved; }
+});

@@ -510,7 +510,7 @@ async function handle(req, res) {
     try { up = await openStream(r.embed_src, { timeout: 25000 }); } catch (e) { return fail(res, 502, 'המקור לא זמין: ' + e.message); }
     const ct = String(up.res.headers['content-type'] || '');
     if (up.res.statusCode !== 200 || !/video|octet-stream|mp4/i.test(ct)) { up.res.resume(); return fail(res, 502, 'קישור הקובץ פג תוקף — לחץ "רענן פרטים" ונסה שוב'); }
-    const base = (r.title || 'video').replace(/[\\/:*?"<>|\x00-\x1f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) || 'video';
+    const base = (r.title || 'video').replace(/[\\/:*?"<>|\x00-\x1f]+/g, ' ').replace(/\s+/g, ' ').trim().replace(/\.(mp4|m4v|mov|webm)$/i, '').slice(0, 80) || 'video';
     res.writeHead(200, { ...SECURITY_HEADERS, 'Content-Type': ct.split(';')[0] || 'video/mp4', 'Cache-Control': 'no-store',
       ...(up.res.headers['content-length'] ? { 'Content-Length': up.res.headers['content-length'] } : {}),
       'Content-Disposition': `attachment; filename="video.mp4"; filename*=UTF-8''${encodeURIComponent(base)}.mp4` });
