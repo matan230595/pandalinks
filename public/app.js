@@ -224,7 +224,7 @@
     lock.hidden = false; lock.classList.remove('unlocking');
     $('#app').hidden = true;
     document.querySelectorAll('dialog[open]').forEach(d => d.close());
-    $('#player').replaceChildren(); $('#grid').replaceChildren(); $('#resumeGrid').replaceChildren(); $('#tonightPick').replaceChildren();
+    $('#player').replaceChildren(); $('#grid').replaceChildren(); $('#resumeGrid').replaceChildren(); $('#tonightPick').replaceChildren(); $('#rails').replaceChildren(); $('#clean').hidden = true; $('#cleanStack').replaceChildren(); document.body.style.overflow = '';
     wipeOffline();
     if (!$('#feed').hidden) closeFeed();
     $('#pw2').hidden = !state.setup; $('#pw2').required = state.setup;
@@ -321,6 +321,7 @@
 
   async function reload() {
     state.offlineNow = false;
+    if (!state.links.length) $('#grid').replaceChildren(...Array.from({ length: 8 }, () => h('div', { class: 'card skel' }, h('span', { class: 'thumb' }), h('span', { class: 'card-body' }, h('i'), h('i')))));
     const [l, m, c] = await Promise.all([api('/api/links'), api('/api/meta'), api('/api/collections').catch(() => ({ collections: [] }))]);
     state.links = l.links; state.meta = m; state.collections = c.collections || [];
     renderFilters(); render(); renderTab();
@@ -403,20 +404,39 @@
       const img = h('img', { src: l.thumbnail, alt: '', loading: 'lazy', decoding: 'async', referrerpolicy: 'no-referrer', draggable: 'false' });
       img.addEventListener('error', () => img.replaceWith(ph));
       box.append(img);
-      revealable(box);
+      revealable(box, l);
     } else box.append(ph);
+    if (l.embed?.type === 'video' && cls === 'thumb') hoverPreview(box, l);
     return box;
   }
 
   // ---------- blur: hover reveals (desktop, CSS); long-press 250ms reveals (touch); moving the finger cancels ----------
   let suppressClick = 0;
-  function revealable(el) {
+  // ---------- 3-second silent preview: hover (desktop) or long-press (touch); native video files only ----------
+  function startPreview(box, l) {
+    if (box.querySelector('video.pv3') || !l.embed?.src) return;
+    const v = h('video', { class: 'pv3', src: l.embed.src, muted: true, playsinline: true, preload: 'auto' });
+    v.muted = true;
+    const t0 = l.progress > 5 ? l.progress : (l.duration ? Math.min(l.duration * 0.15, 30) : 0);
+    v.addEventListener('loadedmetadata', () => { try { v.currentTime = t0; } catch { /* */ } v.play().catch(() => {}); }, { once: true });
+    v.addEventListener('timeupdate', () => { if (v.currentTime - t0 > 3) { try { v.currentTime = t0; } catch { /* */ } } });
+    box.append(v); box.classList.add('previewing');
+  }
+  function stopPreview(box) { const v = box.querySelector('video.pv3'); if (v) { v.pause(); v.removeAttribute('src'); v.load(); v.remove(); } box.classList.remove('previewing'); }
+  function hoverPreview(box, l) {
+    let t;
+    box.addEventListener('pointerenter', e => { if (e.pointerType !== 'mouse') return; t = setTimeout(() => startPreview(box, l), 450); });
+    box.addEventListener('pointerleave', e => { if (e.pointerType !== 'mouse') return; clearTimeout(t); stopPreview(box); });
+  }
+  function revealable(el, l) {
     let t = null, sx = 0, sy = 0, on = false;
-    const end = () => { clearTimeout(t); t = null; if (on) { on = false; el.classList.remove('reveal'); suppressClick = Date.now(); } };
+    const end = () => { clearTimeout(t); t = null; if (on) { on = false; el.classList.remove('reveal'); stopPreview(el); suppressClick = Date.now(); } };
     el.addEventListener('pointerdown', e => {
-      if (e.pointerType === 'mouse' || !document.body.classList.contains('blur')) return;
+      if (e.pointerType === 'mouse') return;
+      const canPv = l && l.embed?.type === 'video' && el.classList.contains('thumb');
+      if (!document.body.classList.contains('blur') && !canPv) return;
       sx = e.clientX; sy = e.clientY;
-      t = setTimeout(() => { on = true; el.classList.add('reveal'); try { navigator.vibrate?.(15); } catch { /* */ } }, 250);
+      t = setTimeout(() => { on = true; el.classList.add('reveal'); if (canPv) startPreview(el, l); try { navigator.vibrate?.(15); } catch { /* */ } }, 250);
     });
     el.addEventListener('pointermove', e => { if (t && !on && Math.hypot(e.clientX - sx, e.clientY - sy) > 10) { clearTimeout(t); t = null; } });
     ['pointerup', 'pointercancel', 'pointerleave'].forEach(ev => el.addEventListener(ev, end));
@@ -425,23 +445,27 @@
   document.addEventListener('contextmenu', e => { if (e.target.tagName === 'IMG') e.preventDefault(); });
   document.addEventListener('click', e => { if (Date.now() - suppressClick < 400) { e.preventDefault(); e.stopPropagation(); } }, true);
 
-  function card(l) {
+  const CAT_HUES = [350, 20, 45, 160, 195, 220, 265, 300];
+  const catColor = c => { if (!c) return ''; let x = 0; for (const ch of c) x = (x * 31 + ch.charCodeAt(0)) >>> 0; return `hsl(${CAT_HUES[x % CAT_HUES.length]} 85% 60%)`; };
+  const isNew = l => !l.watched && Date.now() - l.createdAt < 48 * 3600e3;
+  function card(l, i = 0) {
     const s = src(l.source);
     const t = thumbEl(l);
     t.append(...[
-      h('span', { class: 'badge' }, h('span', { class: 'dot', style: { '--c': s.c } }), s.label),
+      h('span', { class: 'badge', style: { '--c': s.c } }, h('span', { class: 'dot' }), s.label),
+      isNew(l) ? h('span', { class: 'new-mark', text: 'חדש' }) : null,
       l.embed?.type && l.embed.type !== 'none' ? h('span', { class: 'play', 'aria-hidden': 'true', text: '▶' }) : null,
       l.duration ? h('span', { class: 'dur', text: fmtDur(l.duration) }) : null,
       l.favorite ? h('span', { class: 'fav-mark', text: '★' }) : null,
       l.watched ? h('span', { class: 'seen-mark', text: '✓ נצפה' }) : null,
       !l.watched && l.progress > 5 && l.duration ? h('span', { class: 'progress', style: { '--p': Math.min(100, l.progress / l.duration * 100).toFixed(1) + '%' } }) : null,
     ].filter(Boolean));
-    return h('button', { class: 'card' + (l.watched ? ' watched' : ''), onclick: () => openDetail(l.id), 'aria-label': l.title || l.url },
+    return h('button', { class: 'card' + (l.watched ? ' watched' : ''), style: { '--cc': catColor(l.category) || 'transparent', '--i': Math.min(i, 12) }, onclick: () => openDetail(l.id), 'aria-label': l.title || l.url },
       t,
       h('span', { class: 'card-body' },
         h('h3', { text: l.title || l.url }),
         h('span', { class: 'sub' },
-          l.category ? h('span', { class: 'cat', text: l.category }) : null,
+          l.category ? h('span', { class: 'cat', style: { color: catColor(l.category) }, text: l.category }) : null,
           l.actors?.length || l.studio ? h('span', { class: 'who', text: [l.actors?.slice(0, 2).join(', '), l.studio].filter(Boolean).join(' · ') })
             : l.author ? h('span', { text: l.author }) : h('span', { text: l.siteName || '' }),
           h('span', { text: '· ' + fmtDate(l.createdAt) })),
@@ -449,13 +473,45 @@
       ));
   }
 
+  function anyFilter() { const f = state.f; return !!(f.q || f.source || f.category || f.actor || f.studio || f.fav || f.unwatched || f.watched || f.minDur || f.maxDur || f.collection || f.explain); }
+  function emptyState(icon, title, text, actions = []) {
+    return h('div', { class: 'empty-card' }, h('div', { class: 'e-icon', text: icon }), h('h3', { text: title }), h('p', { text }),
+      actions.length ? h('div', { class: 'row-btns' }, ...actions.map(([label, fn, primary]) => h('button', { type: 'button', class: 'btn' + (primary ? ' primary' : ''), onclick: fn }, label))) : null);
+  }
+  function rail(title, list, more) {
+    if (!list.length) return null;
+    return h('section', { class: 'rail' },
+      h('div', { class: 'rail-head' }, h('h2', { text: title }), more ? h('button', { type: 'button', class: 'rail-more', onclick: more }, 'הכל ←') : null),
+      h('div', { class: 'rail-row' }, ...list.map((l, i) => card(l, i))));
+  }
   function render() {
     const arr = filtered();
-    $('#grid').replaceChildren(...arr.map(card));
+    const home = !anyFilter() && state.links.length >= 4 && state.f.sort !== 'random';
+    const rails = $('#rails');
+    if (home) {
+      const resume = state.links.filter(l => !l.watched && l.progress > 5).sort((a, b) => (b.lastViewed || 0) - (a.lastViewed || 0)).slice(0, 15);
+      let fresh = state.links.filter(l => !l.watched && Date.now() - l.createdAt < 7 * 86400e3).sort((a, b) => b.createdAt - a.createdAt).slice(0, 15);
+      if (fresh.length < 3) fresh = state.links.filter(l => !l.watched).sort((a, b) => b.createdAt - a.createdAt).slice(0, 12);
+      const favs = state.links.filter(l => l.favorite).sort((a, b) => b.createdAt - a.createdAt).slice(0, 15);
+      rails.replaceChildren(...[
+        rail('▶ להמשיך לצפות', resume, () => setTab('tonight')),
+        rail('🆕 חדש אצלך', fresh, () => { setF('unwatched', true); }),
+        rail('★ מועדפים', favs, () => { setF('fav', true); }),
+      ].filter(Boolean));
+    } else rails.replaceChildren();
+    $('#allTitle').hidden = !(home && rails.childElementCount);
+    $('#allTitle').textContent = `כל הסרטונים · ${arr.length}`;
+    $('#grid').replaceChildren(...arr.map((l, i) => card(l, i)));
     const empty = $('#empty');
-    if (!state.links.length) { empty.hidden = false; empty.textContent = 'עוד אין כאן קישורים. הדבק למעלה קישור לסרטון כדי להתחיל.'; }
-    else if (!arr.length) { empty.hidden = false; empty.textContent = 'אין תוצאות לסינון הזה.'; }
-    else empty.hidden = true;
+    if (!state.links.length) {
+      empty.hidden = false;
+      empty.replaceChildren(emptyState('🎬', 'הספרייה ריקה — בוא נתחיל', 'מעתיקים קישור לסרטון מ-X, אינסטגרם, יוטיוב, טיקטוק או כל אתר, ולוחצים ＋. אפשר גם לשתף ישר מהטלפון או לשלוח לבוט טלגרם.',
+        [['＋ הדבק קישור', quickAdd, true], ['🤖 חבר בוט טלגרם', () => { $('#btnSettings').click(); setTimeout(() => $('#tgBox')?.scrollIntoView({ block: 'center' }), 200); }]]));
+    } else if (!arr.length) {
+      empty.hidden = false;
+      empty.replaceChildren(emptyState('🔍', 'לא נמצא כלום', 'אין סרטונים שמתאימים לסינון הזה.',
+        [['נקה סינון', clearFilters, true], ['✨ נסה חיפוש חכם', () => { $('#search').focus(); toast('כתוב בחופשיות ולחץ ✨'); }]]));
+    } else empty.hidden = true;
   }
 
   function applyView() {
@@ -653,7 +709,7 @@
     const l = state.current; if (!l) return;
     try {
       const { link } = await api(`/api/links/${l.id}`, { method: 'PATCH', body });
-      Object.assign(l, link); state.current = l;
+      Object.assign(l, link); const g = state.links.find(x => x.id === l.id); if (g && g !== l) Object.assign(g, link); state.current = l;
       fillDetail(l, false); render();
       if (msg) toast(msg);
       api('/api/meta').then(m => { state.meta = m; renderFilters(); }).catch(() => {});
@@ -692,6 +748,13 @@
     const scroll = $('#feedScroll');
     scroll.replaceChildren(...list.map((l, i) => slideEl(l, i)));
     $('#feed').hidden = false; document.body.style.overflow = 'hidden';
+    if (!store.get('feedHint', false)) {
+      store.set('feedHint', true);
+      const hint = h('div', { class: 'feed-hint' }, h('b', { text: 'איך משתמשים בפיד' }),
+        h('span', { text: '⇅ מחליקים למעלה/למטה' }), h('span', { text: '★ הקשה כפולה = מועדף' }), h('span', { text: '⇆ החלקה הצידה = נצפה והבא' }),
+        h('span', { text: '⏩ החזקה = מהירות ×2' }), h('span', { text: '⏯ הקשה = עצירה/המשך' }), h('small', { text: 'הקש כדי להתחיל' }));
+      hint.addEventListener('click', () => hint.remove()); $('#feed').append(hint); setTimeout(() => hint.remove(), 7000);
+    }
     feed.io?.disconnect();
     feed.io = new IntersectionObserver(entries => {
       for (const en of entries) if (en.isIntersecting && en.intersectionRatio > 0.6) activate(Number(en.target.dataset.i));
@@ -715,7 +778,50 @@
         [l.actors?.slice(0, 3).join(', '), l.studio, l.author].filter(Boolean)[0] ? h('span', { text: [l.actors?.slice(0, 3).join(', '), l.studio].filter(Boolean).join(' · ') || l.author }) : null,
         l.category ? h('span', { class: 'cat', text: l.category }) : null)));
     sl.append(slideActs(l));
+    feedGestures(sl, l);
     return sl;
+  }
+  // double-tap = ★ · swipe sideways = watched + next · hold = 2× speed · tap = play/pause (native video)
+  function feedGestures(sl, l) {
+    let x0 = 0, y0 = 0, t0 = 0, lastTap = 0, holdT = null, held = false, tapT = null;
+    const vid = () => sl.querySelector('.stage video');
+    sl.addEventListener('pointerdown', e => {
+      if (e.target.closest('.slide-acts, .unmute, a, button')) return;
+      x0 = e.clientX; y0 = e.clientY; t0 = Date.now(); held = false;
+      holdT = setTimeout(() => { const v = vid(); if (v) { held = true; v.playbackRate = 2; sl.classList.add('fast'); try { navigator.vibrate?.(10); } catch { /* */ } } }, 450);
+    });
+    const endHold = () => { clearTimeout(holdT); if (held) { const v = vid(); if (v) v.playbackRate = 1; sl.classList.remove('fast'); } };
+    sl.addEventListener('pointermove', e => { if (Math.hypot(e.clientX - x0, e.clientY - y0) > 12) clearTimeout(holdT); });
+    sl.addEventListener('pointercancel', endHold);
+    sl.addEventListener('pointerup', e => {
+      if (e.target.closest('.slide-acts, .unmute, a, button')) return;
+      const dx = e.clientX - x0, dy = e.clientY - y0; endHold();
+      if (held) { held = false; return; }
+      if (Math.abs(dx) > 70 && Math.abs(dx) > 2 * Math.abs(dy)) {             // sideways swipe
+        clearTimeout(tapT);
+        if (!l.watched) feedPatch(l, { watched: true });
+        sl.classList.add(dx > 0 ? 'out-r' : 'out-l'); toast('✓ סומן כנצפה');
+        setTimeout(() => { sl.classList.remove('out-r', 'out-l'); const sc = $('#feedScroll'); sc.scrollBy({ top: sc.clientHeight, behavior: 'smooth' }); }, 220);
+        return;
+      }
+      if (Math.hypot(dx, dy) > 12 || Date.now() - t0 > 400) return;
+      const now = Date.now();
+      if (now - lastTap < 300) {                                                  // double tap
+        clearTimeout(tapT); lastTap = 0;
+        heartBurst(sl, e.clientX, e.clientY);
+        if (!l.favorite) feedPatch(l, { favorite: true });
+        return;
+      }
+      lastTap = now;
+      tapT = setTimeout(() => { const v = vid(); if (v) { v.paused ? v.play().catch(() => {}) : v.pause(); sl.classList.toggle('paused', v.paused); } }, 300);
+    });
+    sl.addEventListener('dblclick', e => e.preventDefault());
+  }
+  function heartBurst(sl, x, y) {
+    const r = sl.getBoundingClientRect();
+    const hb = h('span', { class: 'burst', text: '★', style: { left: (x - r.left) + 'px', top: (y - r.top) + 'px' } });
+    sl.append(hb); setTimeout(() => hb.remove(), 800);
+    try { navigator.vibrate?.(20); } catch { /* */ }
   }
   function posterInto(stage, l) {
     stage.replaceChildren(l.thumbnail ? h('img', { class: 'poster', src: l.thumbnail, alt: '', referrerpolicy: 'no-referrer', loading: 'lazy' }) : h('div', { class: 'ph-big', text: src(l.source).label }));
@@ -726,6 +832,12 @@
       b('★', 'מועדף', l.favorite, () => feedPatch(l, { favorite: !l.favorite }), 'מועדף'),
       b('✓', 'נצפה', l.watched, () => feedPatch(l, { watched: !l.watched }), 'נצפה'),
       b('ⓘ', 'פרטים', false, () => { pauseActive(); openDetail(l.id); }, 'פרטים'),
+      l.embed?.type === 'video' ? b(feed.muted ? '🔇' : '🔊', 'סאונד', false, e => {
+        const v = $(`#feedScroll .slide[data-i="${feed.list.indexOf(l)}"] .stage video`); feed.muted = !feed.muted; store.set('feedMuted', feed.muted);
+        if (v) { v.muted = feed.muted; if (!v.muted) v.play().catch(() => {}); }
+        e.currentTarget.firstChild.textContent = feed.muted ? '🔇' : '🔊';
+        $(`#feedScroll .slide[data-i="${feed.list.indexOf(l)}"] .unmute`)?.remove();
+      }, 'סאונד') : null,
       h('a', { href: l.url, target: '_blank', rel: 'noopener noreferrer', title: 'פתיחה באתר', 'aria-label': 'פתיחה באתר' }, '↗', h('small', { text: 'באתר' })));
   }
   async function feedPatch(l, body) {
@@ -748,6 +860,10 @@
     stage.replaceChildren(player);
     const v = player.tagName === 'VIDEO' ? player : null;
     if (v) {
+      v.controls = false;                                        // feed is tap-to-pause, like short-video apps
+      const bar = h('span', { class: 'fbar' }, h('i'));
+      stage.append(bar);
+      v.addEventListener('timeupdate', () => { if (v.duration) bar.firstChild.style.width = (v.currentTime / v.duration * 100) + '%'; });
       v.loop = true; v.muted = feed.muted;
       v.play().catch(() => { // browsers block sound without a tap: start muted, offer unmute
         v.muted = true; v.play().catch(() => {});
@@ -762,7 +878,11 @@
   addEventListener('keydown', e => {
     if ($('#feed').hidden || $('#detail').open) return;
     const sc = $('#feedScroll');
+    const cur = feed.list[feed.active];
     if (e.key === 'Escape') closeFeed();
+    else if ((e.key === 'f' || e.key === 'כ') && cur) { feedPatch(cur, { favorite: !cur.favorite }); toast(cur.favorite ? 'הוסר ממועדפים' : '★ נוסף למועדפים'); }
+    else if ((e.key === 'w' || e.key === "'") && cur) { feedPatch(cur, { watched: true }); sc.scrollBy({ top: sc.clientHeight, behavior: 'smooth' }); }
+    else if (e.key === ' ') { const v = sc.querySelector(`.slide[data-i="${feed.active}"] video`); if (v) { e.preventDefault(); v.paused ? v.play() : v.pause(); } }
     else if (e.key === 'ArrowDown' || e.key === 'j') { e.preventDefault(); sc.scrollBy({ top: sc.clientHeight, behavior: 'smooth' }); }
     else if (e.key === 'ArrowUp' || e.key === 'k') { e.preventDefault(); sc.scrollBy({ top: -sc.clientHeight, behavior: 'smooth' }); }
   });
@@ -958,8 +1078,11 @@
   // ================= TABS =================
   function setTab(t) {
     state.tab = t;
-    document.querySelectorAll('#tabs [data-tab]').forEach(b => b.setAttribute('aria-selected', String(b.dataset.tab === t)));
-    for (const [k, id] of [['videos', '#viewVideos'], ['collections', '#viewCollections'], ['tonight', '#viewTonight'], ['lists', '#viewLists']]) $(id).hidden = k !== t;
+    document.querySelectorAll('#tabs [data-tab], #bnav [data-tab]').forEach(b => b.setAttribute('aria-selected', String(b.dataset.tab === t)));
+    for (const [k, id] of [['videos', '#viewVideos'], ['collections', '#viewCollections'], ['tonight', '#viewTonight'], ['lists', '#viewLists']]) {
+      const v = $(id); const show = k === t; v.hidden = !show;
+      if (show) { v.classList.remove('enter'); void v.offsetWidth; v.classList.add('enter'); }
+    }
     renderTab(); window.scrollTo({ top: 0 });
   }
   function renderTab() {
@@ -967,7 +1090,7 @@
     else if (state.tab === 'tonight') renderTonight();
     else if (state.tab === 'lists') renderNames();
   }
-  document.querySelectorAll('#tabs [data-tab]').forEach(b => b.addEventListener('click', () => setTab(b.dataset.tab)));
+  document.querySelectorAll('#tabs [data-tab], #bnav [data-tab]').forEach(b => b.addEventListener('click', () => setTab(b.dataset.tab)));
   function goVideos(patchF) { clearFilters(); Object.assign(state.f, patchF); renderFilters(); render(); setTab('videos'); }
 
   // ================= COLLECTIONS =================
@@ -975,6 +1098,7 @@
   function renderCollections() {
     const g = $('#colGrid');
     $('#colEmpty').hidden = !!state.collections.length;
+    if (!state.collections.length) $('#colEmpty').replaceChildren(emptyState('📁', 'עוד אין אוספים', 'אוסף הוא רשימה שלך — למשל "לסוף שבוע" או "הכי טובים". סרטון יכול להיות בכמה אוספים.', [['+ צור אוסף ראשון', () => $('#btnNewCol').click(), true]]));
     g.replaceChildren(...state.collections.map(c => {
       const cover = h('span', { class: 'thumb' });
       if (c.cover) { cover.append(h('img', { src: c.cover, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer', draggable: 'false' })); revealable(cover); }
@@ -1034,6 +1158,7 @@
   ];
   let mood = null, lastPick = 0;
   function renderTonight() {
+    if (!state.links.length) { $('#moods').replaceChildren(); $('#tonightPick').replaceChildren(emptyState('🌙', 'אין עדיין מה לבחור', 'אחרי שתשמור כמה סרטונים, כאן אבחר לך אחד לפי מצב הרוח.', [['＋ הוסף קישור', quickAdd, true]])); return; }
     $('#moods').replaceChildren(...MOODS.map(m => {
       const n = state.links.filter(m.f).length;
       return h('button', { type: 'button', class: 'mood' + (mood === m.k ? ' on' : ''), disabled: !n, onclick: () => { mood = m.k; pickTonight(); renderTonight(); } },
@@ -1072,7 +1197,7 @@
       return h('li', {}, cb,
         h('button', { type: 'button', class: 'nm', onclick: () => goVideos(listField === 'studio' ? { studio: n } : { actor: n }) }, h('span', { text: n }), h('small', { text: String(c) })),
         h('button', { type: 'button', class: 'mini', title: 'שינוי שם בכל הספרייה', onclick: () => renameTo([n], prompt(`שם חדש במקום "${n}" (בכל הסרטונים):`, n)) }, '✎'));
-    }) : [h('li', { class: 'muted', text: listField === 'studio' ? 'אין עדיין חברות הפקה' : 'אין עדיין שחקנים' })]));
+    }) : [h('li', { class: 'empty-li' }, emptyState('🎭', listField === 'studio' ? 'אין עדיין חברות הפקה' : 'אין עדיין שחקנים', 'הם מתווספים כשממלאים את השדות בכרטיס הסרטון, או כשה-AI משלים פרטים (✨).'))]));
     $('#btnMergeSel').hidden = sel.size < 2;
   }
   async function renameTo(from, to) {
@@ -1238,6 +1363,136 @@
     $('#settings').close(); panic();
   });
   applyPrivacy();
+
+  // ================= QUICK ADD (＋) =================
+  const URL_RE = /https?:\/\/[^\s<>"']+/i;
+  async function quickAdd() {
+    let clip = '';
+    try { clip = (await navigator.clipboard.readText()) || ''; } catch { /* permission refused or unsupported */ }
+    const m = clip.match(URL_RE);
+    setTab('videos');
+    const inp = $('#addUrl');
+    $('.adder').classList.remove('flash'); void $('.adder').offsetWidth; $('.adder').classList.add('flash');
+    $('.adder').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (m) { inp.value = m[0]; doPreview(); toast('נמצא קישור בלוח — בדוק ולחץ "שמור"'); }
+    else { inp.value = ''; setTimeout(() => inp.focus(), 250); toast('הדבק כאן קישור לסרטון'); }
+  }
+  $('#fab').addEventListener('click', quickAdd);
+  $('#bAdd').addEventListener('click', quickAdd);
+  // the ＋ button lives outside #app: show it only while unlocked and not inside the feed/cleanup
+  const syncFab = () => { $('#fab').hidden = $('#app').hidden || !$('#feed').hidden || !$('#clean').hidden; };
+  new MutationObserver(syncFab).observe($('#app'), { attributes: true, attributeFilter: ['hidden'] });
+  new MutationObserver(syncFab).observe($('#feed'), { attributes: true, attributeFilter: ['hidden'] });
+
+  // ================= CLEANUP MODE (swipe cards) =================
+  const KEPT = 'kept';
+  const cl = { pool: 'old', list: [], i: 0, hist: [], del: [] };
+  function cleanPool() {
+    const kept = new Set(store.get(KEPT, []));
+    const old = Date.now() - 30 * 86400e3;
+    return state.links.filter(l => !l.watched && !l.favorite && !kept.has(l.id) && (cl.pool === 'all' || l.createdAt < old)).sort((a, b) => a.createdAt - b.createdAt);
+  }
+  function openClean() {
+    cl.list = cleanPool(); cl.i = 0; cl.hist = []; cl.del = [];
+    $('#cleanDone').hidden = true;
+    $('#clean').hidden = false; document.body.style.overflow = 'hidden'; syncFab();
+    document.querySelectorAll('#cleanSeg [data-pool]').forEach(b => b.setAttribute('aria-selected', String(b.dataset.pool === cl.pool)));
+    renderClean();
+  }
+  function closeClean(force) {
+    if (!force && cl.del.length) return confirmClean();
+    $('#clean').hidden = true; document.body.style.overflow = ''; $('#cleanDone').hidden = true; syncFab(); reload().catch(() => {});
+  }
+  const ago = ms => { const d = Math.floor((Date.now() - ms) / 86400e3); return d < 1 ? 'היום' : d < 30 ? `לפני ${d} ימים` : d < 365 ? `לפני ${Math.round(d / 30)} חודשים` : 'לפני יותר משנה'; };
+  function renderClean() {
+    const st = $('#cleanStack'); const left = cl.list.length - cl.i;
+    $('#cleanCount').textContent = left > 0 ? `${left} לבדיקה · ${cl.del.length} למחיקה` : '';
+    $('#cUndo').disabled = !cl.hist.length;
+    if (left <= 0) { st.replaceChildren(); return confirmClean(); }
+    st.replaceChildren(...cl.list.slice(cl.i, cl.i + 3).reverse().map((l, k, arr) => {
+      const top = k === arr.length - 1;
+      const c = h('div', { class: 'ccard' + (top ? ' top' : ''), style: { '--d': arr.length - 1 - k } },
+        thumbEl(l, 'thumb big'),
+        h('div', { class: 'cc-body' }, h('h3', { text: l.title || l.url }),
+          h('p', { class: 'muted', text: [src(l.source).label, l.duration ? fmtDur(l.duration) : '', l.category, 'נשמר ' + ago(l.createdAt)].filter(Boolean).join(' · ') })),
+        h('span', { class: 'stamp keep', text: 'שומר' }), h('span', { class: 'stamp del', text: 'מחק' }));
+      if (top) swipeCard(c);
+      return c;
+    }));
+  }
+  function swipeCard(c) {
+    let x0 = 0, y0 = 0, dx = 0, on = false;
+    c.addEventListener('pointerdown', e => { on = true; x0 = e.clientX; y0 = e.clientY; dx = 0; c.setPointerCapture(e.pointerId); c.classList.add('drag'); });
+    c.addEventListener('pointermove', e => {
+      if (!on) return; dx = e.clientX - x0; const dy = e.clientY - y0;
+      c.style.transform = `translate(${dx}px, ${dy * 0.2}px) rotate(${dx / 18}deg)`;
+      c.classList.toggle('k', dx > 40); c.classList.toggle('d', dx < -40);
+    });
+    const up = () => { if (!on) return; on = false; c.classList.remove('drag');
+      if (dx > 100) decide('keep'); else if (dx < -100) decide('del'); else { c.style.transform = ''; c.classList.remove('k', 'd'); } };
+    c.addEventListener('pointerup', up); c.addEventListener('pointercancel', up);
+  }
+  function decide(kind) {
+    const l = cl.list[cl.i]; if (!l) return;
+    const c = $('#cleanStack .ccard.top');
+    if (c) { c.style.transition = 'transform .25s, opacity .25s'; c.style.transform = `translateX(${kind === 'keep' ? 120 : -120}%) rotate(${kind === 'keep' ? 18 : -18}deg)`; c.style.opacity = '0'; }
+    cl.hist.push({ id: l.id, kind });
+    if (kind === 'keep') store.set(KEPT, [...new Set([...store.get(KEPT, []), l.id])]); else cl.del.push(l.id);
+    try { navigator.vibrate?.(kind === 'del' ? [10, 30, 10] : 10); } catch { /* */ }
+    cl.i++; setTimeout(renderClean, 200);
+  }
+  function undoClean() {
+    const last = cl.hist.pop(); if (!last) return;
+    if (last.kind === 'keep') store.set(KEPT, store.get(KEPT, []).filter(x => x !== last.id)); else cl.del = cl.del.filter(x => x !== last.id);
+    cl.i--; $('#cleanDone').hidden = true; renderClean();
+  }
+  function confirmClean() {
+    const box = $('#cleanDone'); box.hidden = false;
+    box.style.top = ($('.clean-top').getBoundingClientRect().bottom + 10) + 'px';   // never cover the close button / pool switch
+    const n = cl.del.length;
+    if (!n) {
+      const acts = [['סגור', () => closeClean(true), true]];
+      if (!cl.list.length && cl.pool === 'old') acts.unshift(['הצג את כל מה שלא נצפה', () => { cl.pool = 'all'; openClean(); }, true]);
+      if (!cl.list.length && store.get(KEPT, []).length) acts.push(['אפס את "שמור" והתחל מחדש', () => { store.set(KEPT, []); openClean(); }]);
+      box.replaceChildren(emptyState('✨', cl.list.length ? 'סיימת!' : 'אין מה לנקות', cl.list.length ? 'לא סימנת שום דבר למחיקה.' : (cl.pool === 'old' ? 'אין סרטונים ישנים (30+ יום) שלא נצפו.' : 'כל הסרטונים נצפו, במועדפים או סומנו "שמור".'), acts));
+      return;
+    }
+    const titles = cl.del.map(id => state.links.find(l => l.id === id)?.title || '#' + id);
+    box.replaceChildren(h('div', { class: 'empty-card' }, h('div', { class: 'e-icon', text: '🗑' }),
+      h('h3', { text: `למחוק ${n} סרטונים?` }),
+      h('p', { text: 'המחיקה סופית ולא ניתן לשחזר (אלא מגיבוי). אלה הסרטונים:' }),
+      h('ul', { class: 'del-list' }, ...titles.slice(0, 30).map(t => h('li', { text: t })), titles.length > 30 ? h('li', { text: `ועוד ${titles.length - 30}…` }) : null),
+      h('div', { class: 'row-btns' },
+        h('button', { type: 'button', class: 'btn danger', onclick: async e => {
+          e.currentTarget.disabled = true; let ok = 0;
+          for (const id of cl.del) { try { await api(`/api/links/${id}`, { method: 'DELETE' }); ok++; } catch { /* keep going */ } }
+          toast(`נמחקו ${ok} סרטונים`); cl.del = []; closeClean(true);
+        } }, `🗑 כן, מחק ${n}`),
+        h('button', { type: 'button', class: 'btn', onclick: () => { box.hidden = true; if (cl.i >= cl.list.length) undoClean(); } }, '↩ חזור'),
+        h('button', { type: 'button', class: 'btn', onclick: () => { cl.del = []; closeClean(true); } }, 'צא בלי למחוק'))));
+  }
+  $('#btnClean').addEventListener('click', openClean);
+  $('#cleanClose').addEventListener('click', () => closeClean(false));
+  $('#cKeep').addEventListener('click', () => decide('keep'));
+  $('#cDel').addEventListener('click', () => decide('del'));
+  $('#cUndo').addEventListener('click', undoClean);
+  document.querySelectorAll('#cleanSeg [data-pool]').forEach(b => b.addEventListener('click', () => { cl.pool = b.dataset.pool; openClean(); }));
+  addEventListener('keydown', e => {
+    if ($('#clean').hidden) return;
+    if (e.key === 'ArrowRight') decide('keep'); else if (e.key === 'ArrowLeft') decide('del');
+    else if (e.key === 'Backspace' || (e.key === 'z' && (e.ctrlKey || e.metaKey))) undoClean(); else if (e.key === 'Escape') closeClean(false);
+  });
+
+  // ================= COLOR THEMES =================
+  const THEME_BG = { '': '#070708', purple: '#07060d', gray: '#0a0a0b' };
+  function applyTheme() {
+    const t = store.get('theme', '');
+    if (t) document.documentElement.dataset.acc = t; else delete document.documentElement.dataset.acc;
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', THEME_BG[t] || THEME_BG['']);
+  }
+  $('#optTheme').addEventListener('change', e => { store.set('theme', e.target.value); applyTheme(); });
+  $('#btnSettings').addEventListener('click', () => { $('#optTheme').value = store.get('theme', ''); });
+  applyTheme();
 
   // ================= BOOT =================
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});

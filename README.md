@@ -5,6 +5,9 @@
 ספרייה פרטית לניהול קישורי סרטונים — X, אינסטגרם, יוטיוב, טיקטוק, Vimeo, פייסבוק וכל אתר.
 Hebrew RTL, mobile-first, black/red neon UI. Runs at `p-links.panda-il.com`.
 
+## New in 1.4
+Home rails (continue / new / favorites), mobile bottom navigation, quick-add from clipboard (＋), feed gestures (double-tap ★, sideways swipe = watched+next, hold = 2×, tap = pause), swipe-card cleanup mode with confirm-before-delete, richer cards (category stripe, tinted source badge, "new" ribbon), 3-second silent preview on hover / long-press (direct video files), designed empty states, motion + loading skeleton, colour themes (red / purple night / minimal gray).
+
 ## New in 1.3
 Tabs (videos / collections / tonight-by-mood / lists), AI free-text search → real filters, chat about the library, duplicate-name finder (heuristic + AI) with library-wide rename/merge, resume playback, download-to-device (streamed, never written to server disk), thumbnails blurred by default (hover / long-press reveal), panic (double-tap logo, Esc×2, opt-in shake → lock or lock+Google with history replaced), tab disguise, lock on leaving the app, opt-in offline copy wiped on every lock.
 

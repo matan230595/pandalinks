@@ -61,6 +61,14 @@
     <button role="tab" data-tab="lists" aria-selected="false">🎭 רשימות</button>
   </nav>
 
+  <nav class="bnav" id="bnav" aria-label="ניווט">
+    <button type="button" data-tab="videos" aria-selected="true"><span>🎞️</span><small>סרטונים</small></button>
+    <button type="button" data-tab="collections" aria-selected="false"><span>📁</span><small>אוספים</small></button>
+    <button type="button" class="bplus" id="bAdd" aria-label="הוספת קישור"><span>＋</span></button>
+    <button type="button" data-tab="tonight" aria-selected="false"><span>🌙</span><small>הערב</small></button>
+    <button type="button" data-tab="lists" aria-selected="false"><span>🎭</span><small>רשימות</small></button>
+  </nav>
+
   <div id="viewVideos" class="view">
   <section class="adder">
     <form id="addForm" class="add-row">
@@ -92,18 +100,20 @@
     </div>
   </section>
 
+  <div id="rails" class="rails"></div>
+  <h2 class="sec-title all-title" id="allTitle" hidden></h2>
   <main id="grid" class="grid" aria-live="polite"></main>
-  <p id="empty" class="empty" hidden></p>
+  <div id="empty" class="empty" hidden></div>
   </div>
 
   <div id="viewCollections" class="view" hidden>
     <div class="view-head"><h2>האוספים שלי</h2><button class="btn primary" id="btnNewCol" type="button">+ אוסף חדש</button></div>
     <div class="col-grid" id="colGrid"></div>
-    <p class="empty" id="colEmpty" hidden>עוד אין אוספים. צור אוסף, ואז בכל סרטון לחץ "📁 לאוסף".</p>
+    <div class="empty" id="colEmpty" hidden></div>
   </div>
 
   <div id="viewTonight" class="view" hidden>
-    <div class="view-head"><h2>מה רואים הערב?</h2></div>
+    <div class="view-head"><h2>מה רואים הערב?</h2><button class="btn" id="btnClean" type="button">🧹 מצב ניקוי</button></div>
     <div class="moods" id="moods"></div>
     <div id="tonightPick" class="tonight-pick"></div>
     <h3 class="sec-title" id="resumeTitle" hidden>▶ להמשיך מאיפה שהפסקת</h3>
@@ -208,6 +218,12 @@
 
     <h3>פרטיות</h3>
     <label class="switch"><input type="checkbox" id="optBlur"><span>טשטוש תמונות (מומלץ). מחשב: מעבר עכבר חושף. טלפון: לחיצה ארוכה חושפת</span></label>
+    <label class="field">ערכת צבע
+    <select id="optTheme">
+      <option value="">אדום ושחור</option>
+      <option value="purple">סגול לילה</option>
+      <option value="gray">אפור מינימלי</option>
+    </select></label>
     <label class="field">הסוואת לשונית (שם וסמל בדפדפן)
     <select id="optDisguise">
       <option value="">ללא — PandaVideosLinks</option>
@@ -275,6 +291,28 @@
   </div>
 </dialog>
 
+<!-- ============ CLEANUP (swipe cards) ============ -->
+<div id="clean" class="clean" hidden role="dialog" aria-label="מצב ניקוי">
+  <div class="clean-top">
+    <button class="icon-btn" id="cleanClose" type="button" aria-label="סגירה">✕</button>
+    <div class="clean-title"><b>🧹 מצב ניקוי</b><small id="cleanCount"></small></div>
+    <div class="seg" id="cleanSeg">
+      <button type="button" data-pool="old" aria-selected="true">ישנים 30+ יום</button>
+      <button type="button" data-pool="all" aria-selected="false">כל מה שלא נצפה</button>
+    </div>
+  </div>
+  <div class="clean-stack" id="cleanStack"></div>
+  <p class="clean-hint">ימינה = שומרים · שמאלה = מוחקים. מחיקה קורית רק אחרי אישור בסוף.</p>
+  <div class="clean-acts">
+    <button class="cbtn del" id="cDel" type="button" aria-label="מחק">🗑<small>מחק</small></button>
+    <button class="cbtn undo" id="cUndo" type="button" aria-label="בטל">↩<small>בטל</small></button>
+    <button class="cbtn keep" id="cKeep" type="button" aria-label="שמור">✓<small>שמור</small></button>
+  </div>
+  <div class="clean-done" id="cleanDone" hidden></div>
+</div>
+
+<!-- mobile bottom navigation + desktop floating add -->
+<button class="fab" id="fab" type="button" aria-label="הוספת קישור" title="הוספת קישור (מהלוח)">＋</button>
 <div id="panicCover" class="panic-cover" hidden></div>
 <datalist id="catList"></datalist>
 <datalist id="actorList"></datalist>
