@@ -243,3 +243,13 @@ test('login brute force is throttled', async () => {
   const other = await call('/api/login', { method: 'POST', body: { password: 'NewPass-2026' }, headers: { 'x-real-ip': '8.8.8.8' } });
   assert.equal(other.status, 200);
 });
+
+test('robots.txt blocks all crawlers and every response carries X-Robots-Tag', async () => {
+  const r = await fetch(base + '/robots.txt');
+  assert.match(r.headers.get('content-type'), /text\/plain/);
+  assert.match(await r.text(), /User-agent: \*\s+Disallow: \//);
+  assert.match(r.headers.get('x-robots-tag'), /noindex/);
+  const h = await fetch(base + '/');
+  assert.match(h.headers.get('x-robots-tag'), /noindex/);
+  assert.match(await h.text(), /app\.js\?v=\d/);
+});

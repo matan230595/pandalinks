@@ -735,8 +735,12 @@
     $('#dFav').classList.toggle('on', l.favorite); $('#dFav').textContent = l.favorite ? '★ במועדפים' : '☆ מועדף';
     $('#dWatched').classList.toggle('on', l.watched); $('#dWatched').textContent = l.watched ? '✓ נצפה' : '◌ סמן כנצפה';
     const f = $('#editForm');
-    const el = f.elements; el.title.value = l.title || ''; el.category.value = l.category || ''; el.tags.value = (l.tags || []).join(', '); el.notes.value = l.notes || '';
-    el.actors.value = (l.actors || []).join(', '); el.studio.value = l.studio || '';
+    if (withPlayer || f.dataset.lid !== String(l.id) || f.dataset.saved === '1') {   // don't wipe unsaved edits (or AI suggestions) on ★ / ✓
+      f.dataset.lid = String(l.id); f.dataset.saved = '';
+      f.querySelectorAll('.ai-status').forEach(x => x.remove()); f.querySelectorAll('.ai-filled').forEach(x => x.classList.remove('ai-filled'));
+      const el = f.elements; el.title.value = l.title || ''; el.category.value = l.category || ''; el.tags.value = (l.tags || []).join(', '); el.notes.value = l.notes || '';
+      el.actors.value = (l.actors || []).join(', '); el.studio.value = l.studio || '';
+    }
     const goFilter = (k, v) => { $('#detail').close(); setF(k, v); window.scrollTo({ top: 0, behavior: 'smooth' }); };
     $('#detailPeople').replaceChildren(...[
       ...(l.actors || []).map(a => h('button', { type: 'button', class: 'pchip', onclick: () => goFilter('actor', a), title: 'כל הסרטונים של ' + a }, '🎭 ' + a)),
@@ -759,7 +763,7 @@
   $('#dFav').addEventListener('click', e => { const on = !state.current.favorite; if (on) sparks(e.currentTarget); patch({ favorite: on }); });
   $('#dWatched').addEventListener('click', () => patch({ watched: !state.current.watched }));
   $('#editForm').addEventListener('submit', e => {
-    e.preventDefault(); const el = e.currentTarget.elements;
+    e.preventDefault(); const el = e.currentTarget.elements; e.currentTarget.dataset.saved = '1';
     patch({ title: el.title.value, category: el.category.value, actors: el.actors.value, studio: el.studio.value, tags: el.tags.value, notes: el.notes.value }, 'נשמר ✓');
   });
   $('#dRefresh').addEventListener('click', async e => {
@@ -998,30 +1002,78 @@
   $('#btnSettings').addEventListener('click', renderAI);
 
   // fill a form from an AI suggestion: empty fields get filled, lists are merged, the title is replaced only if the user didn't edit it
+  const FIELD_HE = { title: 'כותרת', category: 'קטגוריה', studio: 'חברת הפקה', actors: 'שחקנים', tags: 'תגיות', notes: 'הערות' };
   function applySuggestion(form, sug, autoTitle) {
-    const el = form.elements; const changed = [];
-    const set = (name, val) => { if (!el[name] || !val) return; el[name].value = val; el[name].classList.add('ai-filled'); changed.push(name); };
-    if (sug.title && (!el.title.value.trim() || el.title.value.trim() === (autoTitle || '').trim())) set('title', sug.title);
+    const el = form.elements; const changed = []; const before = {};
+    form.querySelectorAll('.ai-filled').forEach(x => x.classList.remove('ai-filled'));
+    const set = (name, val) => { if (!el[name] || !val) return; before[name] = el[name].value; el[name].value = val; el[name].classList.add('ai-filled'); changed.push(name);
+      el[name].addEventListener('input', () => el[name].classList.remove('ai-filled'), { once: true }); };
+    if (sug.title && (!el.title.value.trim() || el.title.value.trim() === (autoTitle || '').trim()) && sug.title !== el.title.value) set('title', sug.title);
     if (sug.category && !el.category.value.trim()) set('category', sug.category);
     if (sug.studio && !el.studio.value.trim()) set('studio', sug.studio);
     const merge = (name, arr) => { if (!arr?.length) return; const cur = el[name].value.split(/[,،]/).map(x => x.trim()).filter(Boolean); const next = [...new Set([...cur, ...arr])]; if (next.length > cur.length) set(name, next.join(', ')); };
     merge('actors', sug.actors); merge('tags', sug.tags);
     if (sug.notes && !el.notes.value.trim()) set('notes', sug.notes);
-    setTimeout(() => form.querySelectorAll('.ai-filled').forEach(x => x.classList.remove('ai-filled')), 4000);
-    return changed;
+    return { changed, before };
+  }
+  // one status panel right under the ✨ button: working → done (which fields) / nothing new / error with a way forward
+  function aiPanel(btn) {
+    let p = btn.nextElementSibling;
+    if (!p || !p.classList.contains('ai-status')) { p = h('div', { class: 'ai-status', role: 'status', 'aria-live': 'polite' }); btn.after(p); }
+    return p;
   }
   async function runAI(btn, form, target, autoTitle) {
-    const el = form.elements; btn.disabled = true; const label = btn.textContent; btn.textContent = '✨ חושב…';
+    const el = form.elements; const label = btn.dataset.label || (btn.dataset.label = btn.textContent);
+    const panel = aiPanel(btn); const t0 = Date.now();
+    btn.disabled = true; btn.classList.add('busy'); btn.replaceChildren(h('span', { class: 'spin', 'aria-hidden': 'true' }), ' ה-AI עובד…');
+    const secs = h('b', { text: '0' });
+    panel.className = 'ai-status working';
+    panel.replaceChildren(h('div', { class: 'ai-bar' }, h('i')),
+      h('p', {}, '✨ קורא את הקישור ומשלים פרטים… ', secs, ' שנ׳'),
+      h('small', { text: 'אם ספק אחד לא עונה, עוברים אוטומטית לבא בתור.' }));
+    const tick = setInterval(() => { secs.textContent = String(Math.round((Date.now() - t0) / 1000)); }, 500);
+    const done = () => { clearInterval(tick); btn.disabled = false; btn.classList.remove('busy'); btn.textContent = label; };
     try {
       const current = { title: el.title.value, category: el.category.value, actors: el.actors.value, studio: el.studio.value, tags: el.tags.value, notes: el.notes.value };
       const r = await api('/api/ai/complete', { method: 'POST', body: { ...target, current } });
-      const changed = applySuggestion(form, r.suggestion, autoTitle);
+      done();
+      const { changed, before } = applySuggestion(form, r.suggestion, autoTitle);
       const dropped = (r.suggestion.dropped?.actors || 0) + (r.suggestion.dropped?.studio || 0);
-      let note = form.querySelector('.ai-note');
-      if (!note) { note = h('p', { class: 'ai-note' }); btn.after(note); }
-      note.textContent = `${changed.length ? 'מולא ע״י ' : 'אין מה להוסיף — '}${r.used.label}${dropped ? ` · ${dropped} שמות לא נכנסו כי לא מופיעים במקור` : ''}. בדוק לפני שמירה.`;
-    } catch (e) { toast(e.message, true); }
-    finally { btn.disabled = false; btn.textContent = label; }
+      const took = ((Date.now() - t0) / 1000).toFixed(1);
+      const dropNote = dropped ? h('small', { text: `${dropped} שמות לא נכנסו — הם לא מופיעים במקור, ולא ממציאים.` }) : null;
+      if (changed.length) {
+        panel.className = 'ai-status ok';
+        panel.replaceChildren(
+          h('p', {}, h('b', { text: `✓ הושלמו ${changed.length} שדות` }), ` · ${r.used.label} · ${took} שנ׳`),
+          h('div', { class: 'ai-chips' }, ...changed.map(n => h('button', { type: 'button', class: 'chip on', onclick: () => { el[n].focus(); el[n].scrollIntoView({ block: 'center', behavior: 'smooth' }); } }, FIELD_HE[n] || n))),
+          dropNote,
+          h('div', { class: 'row-btns' },
+            h('small', { class: 'warn', text: 'עוד לא נשמר — בדוק ולחץ "שמור".' }),
+            h('button', { type: 'button', class: 'btn', onclick: () => {
+              for (const [n, v] of Object.entries(before)) { el[n].value = v; el[n].classList.remove('ai-filled'); }
+              panel.className = 'ai-status'; panel.replaceChildren(h('p', { text: '↩ השינויים של ה-AI בוטלו.' }));
+            } }, '↩ בטל')));
+        toast(`✨ הושלמו ${changed.length} שדות — בדוק ושמור`);
+        try { navigator.vibrate?.([10, 40, 10]); } catch { /* */ }
+      } else {
+        panel.className = 'ai-status none';
+        panel.replaceChildren(h('p', {}, h('b', { text: 'ה-AI לא מצא פרטים חדשים' }), ` · ${r.used.label} · ${took} שנ׳`),
+          h('small', { text: 'השדות כבר מלאים, או שבמקור אין מספיק מידע. אפשר למלא ידנית.' }), dropNote);
+        toast('ה-AI לא מצא פרטים חדשים');
+      }
+    } catch (e) {
+      done();
+      const noKey = /לא הוגדר אף מפתח|המפתח לא נמצא/.test(e.message);
+      const limited = /429|quota|rate|מכסה|credit/i.test(e.message);
+      panel.className = 'ai-status err';
+      panel.replaceChildren(
+        h('p', {}, h('b', { text: noKey ? '✕ אין מפתח AI' : limited ? '✕ נגמרה המכסה אצל הספק' : '✕ ההשלמה נכשלה' })),
+        h('small', { text: noKey ? 'כדי שה-AI יעבוד צריך להוסיף מפתח אחד לפחות.' : limited ? 'נסה שוב בעוד כמה דקות, או הוסף ספק נוסף כגיבוי.' : e.message }),
+        h('div', { class: 'row-btns' },
+          noKey ? h('button', { type: 'button', class: 'btn primary', onclick: () => { document.querySelectorAll('dialog[open]').forEach(d => d.close()); $('#btnSettings').click(); setTimeout(() => $('#aiBox')?.scrollIntoView({ block: 'start', behavior: 'smooth' }), 250); } }, 'הוסף מפתח AI')
+            : h('button', { type: 'button', class: 'btn', onclick: () => runAI(btn, form, target, autoTitle) }, '⟳ נסה שוב')));
+      toast(noKey ? 'אין מפתח AI — הוסף בהגדרות' : 'ההשלמה נכשלה', true);
+    }
   }
   $('#dAI').addEventListener('click', e => runAI(e.currentTarget, $('#editForm'), { id: state.current.id }, state.current.title));
 
