@@ -274,7 +274,7 @@ const bot = createBot({ getSetting, setSetting, delSetting, saveLink, appUrl: ()
 
 // ---------- static ----------
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
-  '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json', '.json': 'application/json', '.ico': 'image/x-icon' };
+  '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json', '.json': 'application/json', '.ico': 'image/x-icon', '.woff2': 'font/woff2' };
 function serveStatic(req, res, pathname) {
   const rel = pathname === '/' ? 'index.html' : pathname.slice(1);
   const file = path.normalize(path.join(PUBLIC, rel));
@@ -285,8 +285,11 @@ function serveStatic(req, res, pathname) {
 }
 function serveFile(res, file, status) {
   const ext = path.extname(file);
-  const cache = ext === '.html' || file.endsWith('sw.js') ? 'no-cache' : 'public, max-age=3600';
+  const cache = ext === '.html' || file.endsWith('sw.js') ? 'no-cache' : ext === '.woff2' ? 'public, max-age=31536000, immutable' : 'public, max-age=3600';
   res.writeHead(status, { ...SECURITY_HEADERS, 'Content-Type': MIME[ext] || 'application/octet-stream', 'Cache-Control': cache });
+  if (ext === '.html') {   // stamp asset URLs with the app version so a new release is fetched at once (no manual hard refresh)
+    return res.end(fs.readFileSync(file, 'utf8').replace(/(href|src)="\/(style\.css|app\.js)"/g, `$1="/$2?v=${VERSION}"`));
+  }
   fs.createReadStream(file).pipe(res);
 }
 

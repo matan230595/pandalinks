@@ -5,6 +5,9 @@
 ספרייה פרטית לניהול קישורי סרטונים — X, אינסטגרם, יוטיוב, טיקטוק, Vimeo, פייסבוק וכל אתר.
 Hebrew RTL, mobile-first, black/red neon UI. Runs at `p-links.panda-il.com`.
 
+## New in 1.5
+"Private screening room" design layer: bundled Karantina (display) + Assistant (text) fonts, film grain, pointer projector light, 3D card tilt with glare, thumbnail→player FLIP morph, ambilight from the thumbnail, iris unlock, 3D poster reel in Tonight, scroll-driven 3D feed transitions, spark micro-interactions, frosted top bar. Everything respects prefers-reduced-motion. Asset URLs are version-stamped so releases load without a hard refresh.
+
 ## New in 1.4
 Home rails (continue / new / favorites), mobile bottom navigation, quick-add from clipboard (＋), feed gestures (double-tap ★, sideways swipe = watched+next, hold = 2×, tap = pause), swipe-card cleanup mode with confirm-before-delete, richer cards (category stripe, tinted source badge, "new" ribbon), 3-second silent preview on hover / long-press (direct video files), designed empty states, motion + loading skeleton, colour themes (red / purple night / minimal gray).
 
